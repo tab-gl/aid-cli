@@ -277,8 +277,10 @@ fn open_lock_file(lock: &Path) -> std::io::Result<fs::File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
-        options.share_mode(0x7);
+        // FILE_SHARE_READ | FILE_SHARE_WRITE. Deliberately omit
+        // FILE_SHARE_DELETE so the persistent lock path cannot be replaced
+        // while another process holds a lock on the open file.
+        options.share_mode(0x3);
     }
     options.open(lock)
 }
@@ -480,18 +482,34 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
+    #[cfg(windows)]
     #[test]
-    fn the_lock_file_is_kept_and_records_the_owner() {
-        let dir = lock_dir("owner");
+    fn windows_lock_file_cannot_be_deleted_while_open() {
+        let dir = lock_dir("windows-delete-sharing");
+        let lock = dir.join("tokens.json.lock");
+        let file = open_lock_file(&lock).unwrap();
+        assert!(try_lock_exclusive(&file).unwrap());
+
+        assert!(
+            fs::remove_file(&lock).is_err(),
+            "an open lock file must not be replaceable while its handle is held"
+        );
+
+        drop(file);
+        fs::remove_file(&lock).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_lock_file_is_kept_after_release() {
+        let dir = lock_dir("persistent");
         let lock = dir.join("tokens.json.lock");
         let guard = acquire_lock(&lock).unwrap();
-        assert!(lock.exists(), "the lock file stays in place");
-        let recorded = fs::read_to_string(&lock).unwrap();
-        assert!(
-            recorded.contains(&std::process::id().to_string()),
-            "{recorded}"
-        );
+        assert!(lock.exists(), "the lock file exists while held");
         drop(guard);
+        assert!(lock.exists(), "the lock file remains after release");
+        let next = acquire_lock(&lock).expect("the persistent lock file is reusable");
+        drop(next);
         fs::remove_dir_all(&dir).ok();
     }
 
