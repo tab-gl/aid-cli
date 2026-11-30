@@ -334,9 +334,11 @@ fn remove_stale_lock(lock: &Path) -> Result<()> {
     }
     drop(handle);
 
-    // Re-check identity so a lock acquired since then is never removed. The check
-    // and the removal are not one atomic step, so a lock replaced in between can
-    // still be removed; the window is microseconds and only dead owners qualify.
+    // Re-check identity so a lock acquired since then is usually not removed. The
+    // check and the removal are not one atomic step: two recoverers can interleave
+    // so that one removes the lock the other just created. The identity check
+    // narrows this window but does not close it. Closing it needs an atomic
+    // ownership primitive (see the multiprocess stress batch).
     let Some(current) = open_lock(lock)? else {
         return Ok(());
     };
