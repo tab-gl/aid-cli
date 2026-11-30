@@ -1,89 +1,136 @@
-# Changelog
+# Changelog — Ace ID CLI v2 (Rust)
 
-All notable changes to the Ace ID CLI are documented here.
+This changelog covers the Rust implementation in `rust/` only. The v1 Node.js
+changelog is at `../CHANGELOG.md` and continues independently.
 
-## [Unreleased]
-
-### Features and workflow
-- Setup now inspects existing project configuration and JavaScript SDK declared/installed versions, reports drift, and recommends minimal repairs rather than recreating remote resources by default.
-- OAuth client listings resolve application ownership and flag orphaned or mislinked clients plus redirect URI mismatches for the locally linked client.
-- `aid sync` prints an exact metadata change plan, supports `--dry-run`, updates only changed remote metadata, and avoids rewriting `.aid.json` when nothing changed.
-
-### Security and reliability
-- Added `--json` output to read-only app/client list and detail commands, `whoami`, and `test-auth`; list commands also support case-insensitive `--search` and `--limit`. Client JSON output intentionally omits secret/token fields.
-- `aid sync` now fetches linked application and OAuth client metadata concurrently, reducing latency while preserving validation-before-write behavior.
-- Replaced the Unix-only syntax-check shell pipeline with a dependency-free Node.js checker so the development check also works on Windows.
-- Improved desktop terminal tables with proportionally sized columns and wrapped cells; account for Unicode display width when aligning IDs and labels, and make setup progress bars and labels adapt to the terminal width.
-- Made help, tables, field summaries, and command descriptions responsive to narrow terminal widths without truncating long resource IDs; improved spinner lifecycle and stream-specific color handling.
-- Reduced project detection startup work with parallel filesystem checks and lower-memory Android language detection; report malformed or unreadable project manifests instead of silently misclassifying the project.
-- Added step-based progress to interactive setup, including active-step percentage, skipped/failure states, and validation of remote app/client creation responses.
-- Made `aid sync` validate issuer and remote app/client identity, refresh linked metadata, remove explicitly cleared stale fields, preserve unrelated settings, and detect local edits during remote reads.
-- Prevented relinking from carrying a stale OAuth client or redirect configuration across different applications; verify the selected OAuth client belongs to the linked app before writing `.aid.json`.
-- Use collision-resistant temporary filenames for setup and recovery writes so concurrent runs cannot overwrite one another's temporary files.
-- Added `aid test-auth` to verify the stored session against the authenticated identity endpoint without exposing credentials.
-- Serialized token writes and refreshes across CLI processes to protect rotating refresh tokens.
-- Avoided clearing a newer session when a request made with an older access token receives HTTP 401.
-- Re-hardened stored session permissions on load and rejected symlink-based token files.
-- Added a local setup recovery journal and `aid setup --recover` for interrupted remote resource cleanup.
-- Bounded and redacted API, OAuth, and deletion error details.
-- Added regression coverage for refresh races, setup recovery, API error redaction, linked-client ownership, and malformed project manifests.
-
-### Terminal output
-- The palette is monochrome: a single neutral near-white ramp carries structure and body text, and colour is reserved for the two status exceptions — success (green) and errors (red). Setup warnings and skipped steps no longer introduce a third hue.
-
-### Fixed
-- Keep API, OAuth token, and Android SDK request deadlines active while response bodies are consumed.
-- Added a regression test for API responses that send headers but never finish the body.
-
-## [0.1.4]
-
-### Fixed
-- Corrected `aid --version` so it prints the actual package version.
-- Fixed literal newline escapes in CLI help output.
-- Aligned package metadata and lockfile with the documented 0.1.4 release.
-- Prevented unrelated or forged OAuth callback requests from terminating a valid login attempt.
-- Validated issuer, callback port, timeout, and refresh-leeway configuration at startup.
-- Preserved issuer path prefixes for API requests and blocked credential forwarding across redirects.
-- Added automated regression-test execution to CI.
-- Ignored local `.aid.json` configuration files.
-
-### Security
-- OAuth callback requests now validate HTTP method and path and use no-store response headers.
-- Invalid security-sensitive environment configuration fails clearly instead of silently falling back.
-
-## [0.1.3]
-
-### Audit fixes
-- Added the neutral near-white terminal text hierarchy and corrected muted label styling.
-- Fixed screen clearing so `aid` preserves terminal scrollback.
-- Added timeouts to automatic Android SDK release and artifact downloads.
+## 2.0.2 - 2026-11-30
 
 ### Added
-- Version-agnostic JavaScript SDK detection.
-- Explicit interactive setup mode with `aid setup --interactive`.
-- Authentication request timeouts and concurrent token-refresh deduplication.
-- CI validation for syntax, package generation, and CLI smoke tests.
 
-### Security
-- Validated issuer configuration and HTTPS enforcement for non-local issuers.
-- Invalid refresh sessions are cleared automatically.
-- Malformed token responses are rejected safely.
+- Update notice: after a successful command on a terminal, `aid` reports when a
+  newer release is available. It checks at most once a day, caches the result,
+  never installs anything, and is disabled by `AIDC_NO_UPDATE_CHECK`.
 
-## [0.1.2]
+### Fixed
+
+- Session lock: now an exclusive OS file lock (`flock` on Unix, `LockFileEx` on
+  Windows). The kernel releases it when a holder exits, so the PID and age-based
+  stale-lock removal, and its race, are gone. The lock file is kept in place.
+- Proxy: `NO_PROXY` supports `host:port`, CIDR blocks (`10.0.0.0/8`, `fd00::/8`)
+  and exact IP addresses; IP addresses are never matched as domain suffixes.
+- Proxy: an invalid `HTTPS_PROXY`/`HTTP_PROXY` URL is an error. It no longer
+  falls back to a direct connection.
+- Proxy: credentials in the proxy URL are sent to the proxy on plain-HTTP
+  requests. They are never sent on HTTPS tunnels.
+- SDK install: the package manager is stopped after
+  `AIDC_SDK_INSTALL_TIMEOUT_MS` (default 300 s), including its child processes,
+  and its output is capped at 64 KiB per stream.
+- OAuth callback: the wait is an absolute deadline. A client that trickles
+  bytes can no longer hold the login open past `AIDC_CALLBACK_TIMEOUT_MS`.
+- Dependencies: `url` 2.5.9 (RUSTSEC-2026-0592).
+- Files: SDK installation refuses to write through a symlinked project directory
+  (for example `libs -> /elsewhere`).
+- Redirects: 307 and 308 keep the method and body; 301, 302 and 303 convert the
+  request to a bodyless GET. Only 301, 302, 303, 307 and 308 are followed; other
+  3xx responses (for example 300 and 304) are returned as responses.
+- Redirects: a request body is never resent to a different origin.
+- Redirects: sensitive headers (`authorization`, `cookie`, `proxy-authorization`,
+  and common API-key and token headers) are removed on every hop. Across origins
+  only `accept`, `accept-encoding`, `accept-language` and `user-agent` are kept.
+- Redirects: a `Location` containing embedded credentials is refused.
+- Windows: a failed token-file replace no longer deletes the existing file first.
+- Response bodies over the limit return an error instead of a truncated body.
+- SDK URL checks parse the URL: plain http is allowed only to exact `127.0.0.1`.
+- Session lock: a failed lock initialisation removes the partial lock file, so
+  it no longer blocks the next process for the full stale-lock age.
+- Session lock (Windows): stale-lock identity uses the real file index, not
+  the length and modified time, so a new lock is not mistaken for a stale one.
+- Non-followable 3xx responses (for example 300) return their body, within the
+  body limit.
+- Requests sent without a body no longer carry `content-length`,
+  `content-encoding` or `transfer-encoding`, and redirects that drop the body
+  remove them too.
+
+## 2.0.0
+
+First release of the Rust implementation. Feature parity with v1 `0.1.4`.
 
 ### Added
-- `aid`, `ace-id`, and `aidc` command aliases.
-- Fast and interactive setup modes.
-- PKCE-based OIDC login and app/client management.
-- Project detection for common JavaScript and Android projects.
 
-### Security
-- State validation for the local OAuth callback.
-- Loopback-only callback binding.
-- Origin validation for authenticated API requests.
-- Atomic token and project configuration writes.
-- Hash verification for the automatic Android SDK artifact.
+- Single static-ish binary `aid` (no Node.js runtime); `ace-id` and `aidc` aliases
+  accepted as a leading argument.
+- All v1 commands and flags: `setup` (incl. `--interactive`, `--wizard`,
+  `--recover`, `--force`), `login`, `logout`, `whoami`, `test-auth`, `apps`
+  (`list`/`create`/`get`/`update`/`delete`), `clients`
+  (`list`/`create`/`get`/`delete`/`rotate-secret`), `link`, `sync`, `version`,
+  `help`.
+- Compatibility aliases: `init` → `setup`, `app` → `apps`, bare
+  `list`/`create`/`get`/`update`/`delete` → `apps`.
+- Command chaining on `;`, `;;`, `\;`.
+- OAuth 2.0 Authorization Code + PKCE (S256) with state validation, single-use
+  loopback callback, browser hand-off and 5-minute callback timeout.
+- Token store shared with v1 (`aidc/tokens.json`), atomic writes, `0600`/`0700`
+  modes, symlink and type validation, cross-process refresh lock, in-process
+  refresh de-duplication.
+- API client with issuer-pinned URL resolution, redirect rejection, request
+  deadlines covering body reads, bounded bodies and redacted error details.
+- Project detection (Next.js, Vite, React, vanilla, Android Kotlin/Java),
+  `setup` drift inspection with repair hints, recovery journal and rollback,
+  `link` and `sync` (including `--dry-run` and concurrent-edit protection).
+- SDK handling: package-manager installs for JS projects, pinned-and-verified
+  Android artifact download.
+- Responsive terminal output: banner, tables, key/value blocks, command lists,
+  spinner, colour with `NO_COLOR` support.
+- Monochrome terminal palette: one neutral near-white ramp carries structure and
+  body text, and colour is reserved for the two status exceptions — success
+  (green) and errors (red). Warnings stay monochrome.
+- Test suite: 117 unit tests + 65 integration tests, including an end-to-end
+  login against a loopback mock, concurrent refresh, recovery and cleanup paths.
+- Rust CI workflow (`.github/workflows/rust-v2.yml`) with fmt, clippy, tests,
+  release build, cross-target builds and checksummed GitHub Releases for `v2*` tags.
 
-[0.1.4]: https://github.com/aceyash-dev/aid-cli/compare/v0.1.3...v0.1.4
-[0.1.3]: https://github.com/aceyash-dev/aid-cli/compare/v0.1.2...v0.1.3
-[0.1.2]: https://github.com/aceyash-dev/aid-cli/releases/tag/v0.1.2
+### Hardening (pre-release, from the round-2 review)
+
+- `--json` output and `.aid.json` keep v1's key order (insertion order), so v2 no
+  longer reorders the user's project file.
+- Request bodies are serialised in v1's key order.
+- `help` spacing, timeout message formatting (`0.3s`, not `1s`) and the read order
+  of `sync` / `clients list` now match v1 exactly.
+- Stored sessions record their issuer and are refused for a different
+  `AIDC_ISSUER`; v1-shaped sessions keep working.
+- Error details from an untrusted issuer can no longer contain terminal control
+  characters.
+- SDK downloads follow up to 5 redirects (needed after the SDK repository was
+  renamed and because assets are served from a CDN); credentialed requests still
+  refuse redirects.
+- `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` are honoured; loopback is never proxied.
+- `AIDC_SDK_RELEASE_BASE` allows installing the Android SDK from a mirror.
+- Verified against the real v1 CLI (102 differential cases), a simultaneous v1/v2
+  refresh race, the live SDK release and a real `npm install`; see `REVIEW.md`.
+- Redirects are followed manually: hop budget, `https → http` downgrade refusal and
+  credential stripping on every hop.
+- Fixed the Windows token write: `std::fs::rename` does not overwrite there, so the
+  second write (any refresh) would have failed; `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`
+  is used instead.
+- Empty-string arguments (`aid apps get ""`, `aid link ""`, …) are usage errors, as in v1.
+- Storage failures now report what could not be written instead of a bare OS error.
+- Documented limitation: proxy authentication (407) is not supported by the HTTP client.
+
+### Changed relative to v1
+
+- `--help` and `--version` no longer fail when `AIDC_ISSUER` is invalid
+  (configuration is resolved lazily).
+- A failed `login` prints its error once instead of twice.
+- Missing/non-string API fields render as `—` in tables and are omitted from
+  key/value blocks instead of `undefined` / `[object Object]`.
+- Browser detection scans `PATH` instead of spawning `sh -c "command -v …"`.
+- `sync` and `clients list` perform their two reads sequentially rather than
+  concurrently (same output, one extra round trip).
+- Version string is `ace-id 2.0.0`.
+
+### Not included
+
+- No npm publication; v1 remains the npm package.
+- No changes to v1 source, workflows or release assets.
+- Cross-platform binaries are built by CI; only Linux x86_64 was built, tested and
+  measured in the environment used to prepare this release (see `AUDIT.md`).
