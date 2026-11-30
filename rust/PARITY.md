@@ -1,7 +1,12 @@
 # v1 → v2 feature parity matrix
 
-Reference implementation: `master` (Node.js, package `ace-id` 0.1.4).
-Port: `rust/` on branch `v2-rust` (Rust, binary `aid` 2.0.0).
+Reference implementation: v1 Node.js CLI, last source at `e6613e5` (package `ace-id`
+0.1.4, unpublished). Port: `rust/` on `master` (Rust, binary `aid` 2.0.1).
+
+> **Note:** the v1 source and the `audit/` differential harness were removed in
+> `7520175`. Entries that cite v1 differential (removed), v1 interop run (removed) or `live_sdk.py` record
+> the verification done at the time and cannot be re-run from this tree. The tests
+> in the Test column are the current source of truth.
 
 Status legend:
 
@@ -13,9 +18,10 @@ Status legend:
 
 ## Differential verification against v1
 
-`audit/diff_harness.py` runs the real v1 CLI and the real v2 binary against one
-mock API with identical inputs and compares stdout, stderr, exit code, the
-resulting `tokens.json` / `.aid.json` and the HTTP request trace.
+At the time, `audit/diff_harness.py` ran the real v1 CLI and the real v2 binary
+against one mock API with identical inputs, and compared stdout, stderr, exit code,
+the resulting `tokens.json` / `.aid.json` and the HTTP request trace. It has since
+been removed.
 
 | Run | Cases | Identical |
 | --- | --- | --- |
@@ -96,12 +102,12 @@ vague there:
 | Secret/URL redaction in error details | `sanitizeDetail` | `api::errors::sanitize_detail` | Ported, Tested | `api::errors::tests::secrets_are_redacted`, `security::bearer_tokens_never_appear_in_error_output` |
 | Bounded error bodies (4 KiB) and 240-char details | `readBoundedBody` | `api::errors` | Ported, Tested | `api::errors::tests::oversize_bodies_are_bounded` |
 | Invalid JSON responses reported, not silently accepted | `apiJson` | `api::client::api_json` | Ported | covered indirectly by payload-shape tests |
-| Parallel `/apps` + `/clients` read in `sync` and `clients list` | `Promise.all` | sequential reads in v1's declaration order | **Deliberate difference** | Byte-identical output (`diff_harness`); v1's own order is racy |
-| JSON output and `.aid.json` key order | insertion order (`JSON.stringify`) | insertion order (`serde_json` `preserve_order`) | Ported, Tested | `diff_harness` cases `apps-list-json`, `sync-apply`, `setup-vanilla` |
+| Parallel `/apps` + `/clients` read in `sync` and `clients list` | `Promise.all` | sequential reads in v1's declaration order | **Deliberate difference** | Byte-identical output (v1 differential (removed)); v1's own order is racy |
+| JSON output and `.aid.json` key order | insertion order (`JSON.stringify`) | insertion order (`serde_json` `preserve_order`) | Ported, Tested | v1 differential cases (removed) `apps-list-json`, `sync-apply`, `setup-vanilla` |
 | Timeout message formatting (`0.3s`, `15s`) | `${ms / 1000}s` | `util::js_seconds` | Ported, Tested | `util::tests::seconds_match_javascript_number_formatting` |
-| Help screen spacing | two blank lines between blocks | same | Ported, Tested | `diff_harness` cases `help`, `help-flag`, `help-word`, `no-args` |
+| Help screen spacing | two blank lines between blocks | same | Ported, Tested | v1 differential cases (removed) `help`, `help-flag`, `help-word`, `no-args` |
 | Proxy environment variables | ignored | `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` honoured | **Addition** | `http::tests::loopback_targets_bypass_the_proxy` |
-| Session pinned to its issuer | no issuer recorded | `issuer` key + refusal | **Addition** | `security::sessions_are_pinned_to_their_issuer`, `interop.py` |
+| Session pinned to its issuer | no issuer recorded | `issuer` key + refusal | **Addition** | `security::sessions_are_pinned_to_their_issuer`, v1 interop run (removed) |
 
 ## Applications and OAuth clients
 
@@ -138,8 +144,8 @@ vague there:
 | `setup --recover` (deletes leftover resources, `--force` off-TTY, keeps live resources) | `recoverSetup` | `recover_setup` | Ported, Tested | `setup_flow::setup_recover_*` (4 tests) |
 | Rollback when client creation or config write fails | `cleanupRemoteResources` | `cleanup_remote_resources`, `finish_failed_setup` | Ported, Tested | `setup_flow::setup_cleans_up_the_app_when_client_creation_fails` |
 | SDK install for build-mode projects via the detected package manager | `installSdk` | `sdk::install::install_js_sdk` | Ported, Tested (skip path) | `setup_flow::setup_skips_an_sdk_that_is_already_declared`, `sdk::install::tests::package_install_commands_match_v1` |
-| Actual `npm/pnpm/yarn/bun add` execution | `installSdk` | `install_js_sdk` | Ported, Tested (live) | `audit/live_sdk.py`: real `npm install ace-id-sdk` → 0.2.3 installed for v1 and v2 |
-| Android SDK download from pinned GitHub release, digest + SHA-256 verification, `libs/` write | `installAndroidSdk` | `sdk::install::install_android_sdk` | Ported, Tested (live bytes) | `sdk::verify::tests::*` + `audit/live_sdk.py` (real 108,945-byte artifact, pinned hash, 302 hop, `sdk_path` written) |
+| Actual `npm/pnpm/yarn/bun add` execution | `installSdk` | `install_js_sdk` | Ported, Tested (live) | v1 live SDK run (removed): real `npm install ace-id-sdk` → 0.2.3 installed for v1 and v2 |
+| Android SDK download from pinned GitHub release, digest + SHA-256 verification, `libs/` write | `installAndroidSdk` | `sdk::install::install_android_sdk` | Ported, Tested (live bytes) | `sdk::verify::tests::*` + v1 live SDK run (removed) (real 108,945-byte artifact, pinned hash, 302 hop, `sdk_path` written) |
 | Pinned Android artifact digest `8fde79fd…` shared with v1 | `setup.js` | `sdk::verify::ANDROID_SDK_SHA256` | Ported, Tested | `sdk::verify::tests::pinned_digest_is_a_sha256_hex_string` |
 | Android artifact drift check in `setup` inspection | `inspectExistingSetup` | `inspect_existing_setup` | Ported | code review (needs a fixture artifact) |
 | `link <app_id> [--client] [--force]` incl. `already exists` guard and foreign-client rejection | `commands/link.js` | `commands::link` | Ported, Tested | `api_commands::link_writes_project_configuration`, `link_requires_force_to_replace_and_rejects_foreign_clients` |

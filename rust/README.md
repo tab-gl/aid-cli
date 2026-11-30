@@ -6,9 +6,9 @@ files, same OAuth flow, no Node.js runtime.
 
 - **Binary:** `aid` (the `ace-id` and `aidc` aliases are accepted as a leading
   argument, exactly like v1).
-- **Location:** all v2 code lives in `rust/` on the `v2-rust` branch. v1 (`src/`,
-  `bin/`, `package.json`) is untouched and still released from `master`.
-- **Version:** `ace-id 2.0.0`.
+- **Location:** all code lives in `rust/` on `master`. The Node.js v1 CLI was
+  discontinued and its source removed.
+- **Version:** `ace-id 2.0.1`.
 
 ## Install
 
@@ -80,9 +80,7 @@ tested on physical devices for OAuth browser hand-off and filesystem behavior.
 
 ```sh
 git clone https://github.com/tab-gl/aid-cli.git
-cd aid-cli
-git checkout v2-rust
-cd rust
+cd aid-cli/rust
 
 cargo build --release
 

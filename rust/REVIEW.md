@@ -1,10 +1,11 @@
 # Hardening review — round 2
 
 Response to the pre-merge review. Everything below was measured against the real
-code on `v2-rust`, not restated from the earlier report. Where something is still
+code on `master` at the time. The v1 comparison tooling has since been removed
+(see `7520175`), so the commands below are historical. Where something is still
 unverified, it says so.
 
-Tooling added for this round (all in `audit/`, all runnable, none of them part of
+Tooling added for this round (in `audit/`, since removed; none of it was part of
 the shipped binary):
 
 | Script | What it does |
@@ -237,15 +238,10 @@ is gone. Passes.
 ```text
 cargo fmt --check                                        pass
 cargo clippy --all-targets --all-features -- -D warnings  pass, no warnings
-cargo test                                               203 tests, 0 failures
-                                                         (125 unit + 78 integration)
-cargo build --release                                    pass, 1,973,152 bytes
-audit/diff_harness.py                                    102/102 cases identical
-audit/interop.py                                         12/12 checks
-audit/live_sdk.py                                        5/5 Android + 6/6 JS checks
-audit/signals.py                                         13/13 checks
-audit/fresh_install.sh                                   pass (install + run + uninstall)
-v1 regression suite (node --test)                        62 tests, 0 failures
+cargo test --all-features                                206 tests, 0 failures
+                                                         (128 unit + 78 integration)
+cargo build --release                                    pass, 1,979,872 bytes
+ace-id-cli wrapper (scratch copy, local linux/x64 binary) launches; --version prints ace-id 2.0.1
 ```
 
 Still not verified, and not claimed: Termux/Android runtime, macOS/Windows runtime

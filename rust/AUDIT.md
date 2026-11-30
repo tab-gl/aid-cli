@@ -1,5 +1,8 @@
 # v1 reference implementation audit
 
+> **Historical.** v1 was discontinued and its source removed in `7520175`. This audit
+> describes v1 at `74ee869` and is kept for the findings it recorded.
+
 Scope: the Node.js CLI on `master` (package `ace-id` 0.1.4), audited before any
 Rust code was written. Findings drive `PARITY.md` and the deliberate divergences
 listed at the end.

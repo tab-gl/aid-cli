@@ -34,14 +34,9 @@ rust/
     setup_flow.rs    # setup, drift, recovery, cleanup
     security.rs      # config validation, unsafe files, redaction, timeouts
   docs/              # command, auth, config, migration, security, troubleshooting
-  PARITY.md          # v1 → v2 matrix with the covering test
-  AUDIT.md           # v1 audit findings
-  REVIEW.md          # round-2 hardening: differential, interop and live results
-audit/               # verification scripts (not shipped, not part of the build)
-  diff_harness.py    # v1 vs v2 differential run over 81 cases
-  interop.py         # v1 ⇄ v2 session interop + simultaneous refresh race
-  live_sdk.py        # real GitHub artifact + real npm install
-  fresh_install.sh   # clone → build → install → run → uninstall
+  PARITY.md          # v1 → v2 matrix with the covering test (v1 references historical)
+  AUDIT.md           # v1 audit findings (historical)
+  REVIEW.md          # round-2 hardening record (historical)
 ```
 
 Design rules:
@@ -97,25 +92,23 @@ Guidelines:
 
 ## Verification scripts
 
-These complement `cargo test` by testing the shipped binary against the shipped
-v1 CLI and the real services. They need `node` (for v1), a release build
-(`cargo build --release`) and network access for the live checks:
+Before opening a PR, run the same checks CI runs:
 
 ```sh
-cd rust && cargo build --release && cd ..
-python3 audit/diff_harness.py      # 81 cases, expect "identical: 81"
-python3 audit/interop.py           # 12 checks
-python3 audit/live_sdk.py          # Android artifact + npm install
-bash   audit/fresh_install.sh      # install/uninstall from a clean clone
+cd rust
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-features
+cargo build --release
 ```
 
-They are intentionally outside the build: `cargo test` must stay hermetic, and the
-live checks talk to GitHub and the npm registry.
+The v1 differential harness and live-service scripts were removed with v1 (see
+`7520175`).
 
 ## Commit style
 
-Small, reviewable commits scoped to one area (e.g. "auth: port PKCE and callback
-server"). Never commit to `master`; v2 work happens on `v2-rust`.
+Small, reviewable commits scoped to one area (e.g. "auth: refresh lock recovery").
+Work lands on `master`; CI runs the Rust checks on `rust/**` changes.
 
 ## Dependencies
 
