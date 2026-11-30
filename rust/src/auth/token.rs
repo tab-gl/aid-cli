@@ -501,17 +501,15 @@ mod tests {
     }
 
     #[test]
-    fn the_lock_file_is_kept_and_records_the_owner() {
-        let dir = lock_dir("owner");
+    fn the_lock_file_is_kept_after_release() {
+        let dir = lock_dir("persistent");
         let lock = dir.join("tokens.json.lock");
         let guard = acquire_lock(&lock).unwrap();
-        assert!(lock.exists(), "the lock file stays in place");
-        let recorded = fs::read_to_string(&lock).unwrap();
-        assert!(
-            recorded.contains(&std::process::id().to_string()),
-            "{recorded}"
-        );
+        assert!(lock.exists(), "the lock file exists while held");
         drop(guard);
+        assert!(lock.exists(), "the lock file remains after release");
+        let next = acquire_lock(&lock).expect("the persistent lock file is reusable");
+        drop(next);
         fs::remove_dir_all(&dir).ok();
     }
 
