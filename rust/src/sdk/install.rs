@@ -135,7 +135,7 @@ pub fn install_android_sdk(config: &Config, root: &Path) -> Result<String> {
     let base = std::env::var(SDK_RELEASE_BASE_ENV)
         .ok()
         .map(|value| value.trim().trim_end_matches('/').to_string())
-        .filter(|value| value.starts_with("https://") || value.starts_with("http://127.0.0.1"))
+        .filter(|value| crate::http::is_permitted_download_url(value))
         .unwrap_or_else(|| format!("https://api.github.com/repos/{ANDROID_SDK_REPO}"));
     let release_url = format!("{base}/releases/tags/{ANDROID_SDK_RELEASE}");
     // The GitHub API 301-redirects when a repository is renamed, and asset
@@ -175,7 +175,7 @@ pub fn install_android_sdk(config: &Config, root: &Path) -> Result<String> {
     let download_url = asset
         .get("browser_download_url")
         .and_then(Value::as_str)
-        .filter(|url| url.starts_with("https://") || url.starts_with("http://127.0.0.1"))
+        .filter(|url| crate::http::is_permitted_download_url(url))
         .ok_or_else(|| {
             AidError::new(format!(
                 "Ace ID SDK release {ANDROID_SDK_RELEASE} does not contain an .aar asset."
@@ -230,6 +230,9 @@ fn sdk_transport_error(config: &Config, err: HttpError) -> AidError {
         )),
         HttpError::Redirect(reason) => {
             AidError::new(format!("SDK download request failed: {reason}."))
+        }
+        HttpError::BodyTooLarge(limit) => {
+            AidError::new(format!("SDK download exceeded the {limit}-byte limit."))
         }
         HttpError::Transport(message) => {
             AidError::new(format!("SDK download request failed: {message}"))

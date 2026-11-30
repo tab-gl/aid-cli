@@ -95,6 +95,11 @@ pub fn api_fetch(
                 "Network request failed. Check your connection and try again.",
             ))
         }
+        Err(HttpError::BodyTooLarge(limit)) => {
+            return Err(AidError::new(format!(
+                "API response exceeded the {limit}-byte limit and was not used."
+            )))
+        }
     };
 
     if response.status == 401 {

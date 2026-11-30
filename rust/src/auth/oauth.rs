@@ -132,6 +132,9 @@ pub fn exchange_code(config: &Config, code: &str, verifier: &str) -> Result<Toke
             "Token exchange timed out after {}s.",
             config.request_timeout_label()
         )),
+        HttpError::BodyTooLarge(limit) => AidError::new(format!(
+            "Token endpoint response exceeded the {limit}-byte limit."
+        )),
         HttpError::Redirect(_) | HttpError::Transport(_) => {
             AidError::new("Token endpoint request failed or was redirected unexpectedly.")
         }
@@ -180,6 +183,9 @@ pub fn refresh_tokens(config: &Config, refresh_token: &str) -> Result<TokenRespo
         HttpError::Timeout => AidError::new(format!(
             "Token refresh timed out after {}s.",
             config.request_timeout_label()
+        )),
+        HttpError::BodyTooLarge(limit) => AidError::new(format!(
+            "Token refresh response exceeded the {limit}-byte limit."
         )),
         HttpError::Redirect(_) | HttpError::Transport(_) => {
             AidError::new("Token refresh request failed or was redirected unexpectedly.")

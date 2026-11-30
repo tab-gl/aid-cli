@@ -24,6 +24,9 @@ pub enum HttpError {
     Redirect(String),
     /// Any other transport-level failure.
     Transport(String),
+    /// The response body exceeded the configured limit. The body is discarded,
+    /// never returned truncated.
+    BodyTooLarge(usize),
 }
 
 pub const DEFAULT_BODY_LIMIT: usize = 8 * 1024 * 1024;
@@ -173,12 +176,20 @@ impl<'a> Request<'a> {
             ));
         }
 
+        // Read one byte past the limit so an oversized body is detected
+        // rather than silently truncated.
+        let limit = self.body_limit;
         let mut body = Vec::new();
-        let mut reader = response.into_reader().take(self.body_limit as u64);
+        let mut reader = response
+            .into_reader()
+            .take((limit as u64).saturating_add(1));
         match reader.read_to_end(&mut body) {
             Ok(_) => {}
             Err(err) if is_timeout(&err.to_string()) => return Err(HttpError::Timeout),
             Err(err) => return Err(HttpError::Transport(err.to_string())),
+        }
+        if body.len() > limit {
+            return Err(HttpError::BodyTooLarge(limit));
         }
 
         Ok((
@@ -189,6 +200,23 @@ impl<'a> Request<'a> {
             },
             None,
         ))
+    }
+}
+
+/// Whether a release or asset URL may be fetched: HTTPS to any host, or plain
+/// HTTP only to the exact loopback address `127.0.0.1` (used by tests and local
+/// mirrors). Embedded credentials are always refused.
+pub fn is_permitted_download_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    match url.scheme() {
+        "https" => true,
+        "http" => url.host_str() == Some("127.0.0.1"),
+        _ => false,
     }
 }
 
@@ -364,5 +392,89 @@ mod tests {
         assert!(is_timeout("timed out reading response"));
         assert!(is_timeout("Operation timed out"));
         assert!(!is_timeout("connection refused"));
+    }
+
+    /// Serve one canned HTTP response on an ephemeral loopback port.
+    fn serve_once(response: Vec<u8>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0u8; 4096];
+                let _ = std::io::Read::read(&mut stream, &mut request);
+                let _ = std::io::Write::write_all(&mut stream, &response);
+            }
+        });
+        format!("http://{addr}/")
+    }
+
+    fn with_length(body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn chunked(body: &[u8]) -> Vec<u8> {
+        let mut out =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        out.extend_from_slice(format!("{:x}\r\n", body.len()).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\r\n0\r\n\r\n");
+        out
+    }
+
+    fn fetch_with_limit(response: Vec<u8>, limit: usize) -> Result<RawResponse, HttpError> {
+        let url = serve_once(response);
+        let mut request = Request::new("GET", &url, Duration::from_secs(5));
+        request.body_limit = limit;
+        request.send()
+    }
+
+    #[test]
+    fn body_exactly_at_the_limit_is_returned_whole() {
+        let body = vec![b'a'; 64];
+        let response = fetch_with_limit(with_length(&body), 64).expect("within limit");
+        assert_eq!(response.body, body);
+    }
+
+    #[test]
+    fn body_one_byte_over_the_limit_is_rejected() {
+        let body = vec![b'a'; 65];
+        let error = fetch_with_limit(with_length(&body), 64).expect_err("over limit");
+        assert!(matches!(error, HttpError::BodyTooLarge(64)));
+    }
+
+    #[test]
+    fn chunked_body_without_length_is_limited_too() {
+        let body = vec![b'b'; 300];
+        assert!(matches!(
+            fetch_with_limit(chunked(&body), 299),
+            Err(HttpError::BodyTooLarge(299))
+        ));
+        let response = fetch_with_limit(chunked(&body), 300).expect("within limit");
+        assert_eq!(response.body, body);
+    }
+
+    #[test]
+    fn only_permitted_download_urls_are_accepted() {
+        assert!(is_permitted_download_url("https://api.github.com/repos/x"));
+        assert!(is_permitted_download_url("http://127.0.0.1:8080/file"));
+        assert!(!is_permitted_download_url(
+            "http://127.0.0.1.attacker.example/file"
+        ));
+        assert!(!is_permitted_download_url("http://example.com/file"));
+        assert!(!is_permitted_download_url("http://localhost/file"));
+        assert!(!is_permitted_download_url(
+            "https://user:pass@example.com/file"
+        ));
+        assert!(!is_permitted_download_url(
+            "http://127.0.0.1@example.com/file"
+        ));
+        assert!(!is_permitted_download_url("ftp://example.com/file"));
+        assert!(!is_permitted_download_url("not a url"));
     }
 }

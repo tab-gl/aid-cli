@@ -144,11 +144,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
 /// Replace `target` with `source` atomically.
 ///
 /// POSIX `rename(2)` replaces an existing destination, but the Windows
-/// `MoveFileEx` wrapper in `std` refuses to overwrite — so a second token write
+/// `MoveFileEx` wrapper in `std` refuses to overwrite, so a second token write
 /// would fail there. `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING` gives the
-/// same semantics as POSIX; if it is unavailable the fallback removes the
-/// destination first (still atomic from the reader's point of view, because the
-/// content is written to a temp file first).
+/// same semantics as POSIX. If it fails, the error is returned and the existing
+/// destination is left untouched: the previous session is never deleted to make
+/// room for the new one.
 fn replace_file(source: &Path, target: &Path) -> Result<()> {
     #[cfg(windows)]
     {
@@ -179,12 +179,7 @@ fn replace_file(source: &Path, target: &Path) -> Result<()> {
         if ok != 0 {
             return Ok(());
         }
-        let error = std::io::Error::last_os_error();
-        if target.exists() {
-            fs::remove_file(target)?;
-            return fs::rename(source, target).map_err(|_| error.into());
-        }
-        return Err(error.into());
+        return Err(std::io::Error::last_os_error().into());
     }
     #[cfg(not(windows))]
     {
@@ -377,6 +372,38 @@ mod tests {
         let link = dir.join("link.json");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(read_to_string_checked(&link).is_err());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_failed_replace_preserves_the_existing_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = temp_dir("windows-replace");
+        let file = dir.join("tokens.json");
+        write_atomic(&file, b"previous session", PRIVATE_FILE_MODE).unwrap();
+
+        // Share mode 0: while held, nothing may replace or delete the file.
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        let result = write_atomic(&file, b"new session", PRIVATE_FILE_MODE);
+        drop(held);
+
+        assert!(
+            result.is_err(),
+            "replacement must fail while the file is held"
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"previous session");
+        let leftovers = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0);
         fs::remove_dir_all(&dir).ok();
     }
 }

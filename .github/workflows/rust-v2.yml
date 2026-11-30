@@ -117,6 +117,11 @@ jobs:
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
 
+      - name: Windows file-replacement tests
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cargo test --all-features windows_
+
       - name: Run the binary (native)
         shell: bash
         run: |
