@@ -116,6 +116,277 @@ fn credentials_are_not_forwarded_across_a_redirect() {
     );
 }
 
+#[test]
+fn same_origin_redirect_keeps_ordinary_headers_and_drops_credentials() {
+    use ace_id_cli::http::Request;
+
+    let server = MockServer::start(vec![
+        Route::json("GET", "/moved", 302, "").header("location", "/target"),
+        Route::json("GET", "/target", 200, r#"{"ok":true}"#),
+    ]);
+
+    Request::new(
+        "GET",
+        &format!("{}/moved", server.base),
+        Duration::from_secs(5),
+    )
+    .header("authorization", "Bearer secret")
+    .header("x-api-key", "key-1")
+    .header("x-trace", "trace-1")
+    .follow_redirects(3)
+    .send()
+    .expect("same-origin redirect should be followed");
+
+    let target = &server.requests_to("GET", "/target")[0];
+    assert_eq!(target.header("authorization"), None);
+    assert_eq!(target.header("x-api-key"), None);
+    assert_eq!(target.header("x-trace"), Some("trace-1"));
+}
+
+#[test]
+fn cross_origin_redirect_forwards_only_allowlisted_headers() {
+    use ace_id_cli::http::Request;
+
+    // A different port is a different origin.
+    let other = MockServer::start(vec![Route::json("GET", "/landed", 200, r#"{"ok":true}"#)]);
+    let origin =
+        MockServer::start(vec![Route::json("GET", "/start", 302, "")
+            .header("location", &format!("{}/landed", other.base))]);
+
+    Request::new(
+        "GET",
+        &format!("{}/start", origin.base),
+        Duration::from_secs(5),
+    )
+    .header("authorization", "Bearer secret")
+    .header("cookie", "session=abc")
+    .header("proxy-authorization", "Basic cHJveHk=")
+    .header("x-api-key", "key-1")
+    .header("x-custom-auth", "custom-credential")
+    .header("accept", "application/json")
+    .header("user-agent", "ace-id-cli")
+    .follow_redirects(3)
+    .send()
+    .expect("cross-origin redirect should be followed");
+
+    let landed = &other.requests_to("GET", "/landed")[0];
+    for name in [
+        "authorization",
+        "cookie",
+        "proxy-authorization",
+        "x-api-key",
+        "x-custom-auth",
+    ] {
+        assert_eq!(
+            landed.header(name),
+            None,
+            "{name} must not reach another origin"
+        );
+    }
+    assert_eq!(landed.header("accept"), Some("application/json"));
+    assert_eq!(landed.header("user-agent"), Some("ace-id-cli"));
+}
+
+#[test]
+fn post_redirects_301_302_303_become_a_bodyless_get() {
+    use ace_id_cli::http::Request;
+
+    let server = MockServer::start(vec![
+        Route::json("POST", "/a", 301, "").header("location", "/a-target"),
+        Route::json("POST", "/b", 302, "").header("location", "/b-target"),
+        Route::json("POST", "/c", 303, "").header("location", "/c-target"),
+        Route::json("GET", "/a-target", 200, "{}"),
+        Route::json("GET", "/b-target", 200, "{}"),
+        Route::json("GET", "/c-target", 200, "{}"),
+    ]);
+
+    for path in ["/a", "/b", "/c"] {
+        Request::new(
+            "POST",
+            &format!("{}{path}", server.base),
+            Duration::from_secs(5),
+        )
+        .form("grant_type=refresh_token".to_string())
+        .follow_redirects(3)
+        .send()
+        .expect("redirect should be followed");
+    }
+    for target in ["/a-target", "/b-target", "/c-target"] {
+        let hit = &server.requests_to("GET", target)[0];
+        assert_eq!(hit.body, "", "{target} must not carry the body");
+        assert_eq!(
+            hit.header("content-type"),
+            None,
+            "{target} must not keep content-type"
+        );
+    }
+}
+
+#[test]
+fn post_redirects_307_and_308_keep_method_and_body_on_the_same_origin() {
+    use ace_id_cli::http::Request;
+
+    let server = MockServer::start(vec![
+        Route::json("POST", "/a", 307, "").header("location", "/a-target"),
+        Route::json("POST", "/a-target", 200, "{}"),
+        Route::json("POST", "/b", 308, "").header("location", "/b-target"),
+        Route::json("POST", "/b-target", 200, "{}"),
+    ]);
+
+    for path in ["/a", "/b"] {
+        Request::new(
+            "POST",
+            &format!("{}{path}", server.base),
+            Duration::from_secs(5),
+        )
+        .form("grant_type=refresh_token".to_string())
+        .follow_redirects(3)
+        .send()
+        .expect("redirect should be followed");
+    }
+    for target in ["/a-target", "/b-target"] {
+        let hit = &server.requests_to("POST", target)[0];
+        assert_eq!(
+            hit.body, "grant_type=refresh_token",
+            "{target} must resend the body"
+        );
+        assert_eq!(
+            hit.header("content-type"),
+            Some("application/x-www-form-urlencoded")
+        );
+    }
+}
+
+#[test]
+fn a_307_body_is_never_resent_to_another_origin() {
+    use ace_id_cli::http::{HttpError, Request};
+
+    let other = MockServer::start(vec![Route::json("POST", "/landed", 200, "{}")]);
+    let origin = MockServer::start(vec![Route::json("POST", "/start", 307, "")
+        .header("location", &format!("{}/landed", other.base))]);
+
+    let result = Request::new(
+        "POST",
+        &format!("{}/start", origin.base),
+        Duration::from_secs(5),
+    )
+    .form("refresh_token=rt-1".to_string())
+    .follow_redirects(3)
+    .send();
+    assert!(
+        matches!(result, Err(HttpError::Redirect(ref reason)) if reason.contains("different origin")),
+        "got {result:?}"
+    );
+    assert!(
+        other.requests().is_empty(),
+        "the body must not reach another origin"
+    );
+}
+
+#[test]
+fn redirect_loops_stop_at_the_budget() {
+    use ace_id_cli::http::{HttpError, Request};
+
+    let server = MockServer::start(vec![
+        Route::json("GET", "/loop", 302, "").header("location", "/loop")
+    ]);
+
+    let result = Request::new(
+        "GET",
+        &format!("{}/loop", server.base),
+        Duration::from_secs(5),
+    )
+    .follow_redirects(3)
+    .send();
+    assert!(
+        matches!(result, Err(HttpError::Redirect(ref reason)) if reason.contains("more than 3 redirects")),
+        "got {result:?}"
+    );
+    // The initial request plus exactly three followed hops.
+    assert_eq!(server.requests_to("GET", "/loop").len(), 4);
+}
+
+#[test]
+fn redirect_without_location_is_an_error() {
+    use ace_id_cli::http::{HttpError, Request};
+
+    let server = MockServer::start(vec![Route::json("GET", "/nowhere", 302, "")]);
+
+    let result = Request::new(
+        "GET",
+        &format!("{}/nowhere", server.base),
+        Duration::from_secs(5),
+    )
+    .follow_redirects(3)
+    .send();
+    assert!(
+        matches!(result, Err(HttpError::Redirect(ref reason)) if reason.contains("without a location")),
+        "got {result:?}"
+    );
+}
+
+#[test]
+fn redirect_to_a_url_with_embedded_credentials_is_refused() {
+    use ace_id_cli::http::{HttpError, Request};
+
+    let server = MockServer::start(vec![Route::json("GET", "/start", 302, "")
+        .header("location", "http://user:pass@127.0.0.1:1/target")]);
+
+    let result = Request::new(
+        "GET",
+        &format!("{}/start", server.base),
+        Duration::from_secs(5),
+    )
+    .follow_redirects(3)
+    .send();
+    assert!(
+        matches!(result, Err(HttpError::Redirect(_))),
+        "got {result:?}"
+    );
+    assert_eq!(server.requests().len(), 1, "no hop may be attempted");
+}
+
+#[test]
+fn non_redirect_3xx_responses_are_returned_not_followed() {
+    use ace_id_cli::http::Request;
+
+    let server = MockServer::start(vec![
+        Route::json("GET", "/not-modified", 304, ""),
+        Route::json("GET", "/multi", 300, "").header("location", "/target"),
+        Route::json("GET", "/target", 200, "{}"),
+    ]);
+
+    let not_modified = Request::new(
+        "GET",
+        &format!("{}/not-modified", server.base),
+        Duration::from_secs(5),
+    )
+    .follow_redirects(3)
+    .send()
+    .expect("304 is a response, not a redirect");
+    assert_eq!(not_modified.status, 304);
+
+    let multi = Request::new(
+        "GET",
+        &format!("{}/multi", server.base),
+        Duration::from_secs(5),
+    )
+    .follow_redirects(3)
+    .send()
+    .expect("300 is returned to the caller");
+    assert_eq!(multi.status, 300);
+    assert!(server.requests_to("GET", "/target").is_empty());
+}
+
+#[test]
+fn redirects_to_untrusted_plain_http_hosts_are_refused() {
+    use ace_id_cli::http::redirect_target;
+
+    assert!(redirect_target("http://127.0.0.1:9/a", "http://example.com/b").is_err());
+    assert!(redirect_target("https://api.example.com/a", "http://api.example.com/b").is_err());
+    assert!(redirect_target("https://api.example.com/a", "https://cdn.example.net/b").is_ok());
+}
+
 /* ── Lock recovery and crashes ───────────────────────────────────────────── */
 
 #[test]

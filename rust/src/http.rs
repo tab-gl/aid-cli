@@ -84,13 +84,17 @@ impl<'a> Request<'a> {
     /// Execute the request.
     ///
     /// Redirects are followed manually (the agent never follows them), so the
-    /// CLI controls every hop: the budget, the scheme (no https → http
-    /// downgrade), and the headers (credentials are dropped).
+    /// CLI controls every hop: the budget, the scheme, the method and body, and
+    /// which headers travel with the request. See [`SENSITIVE_HEADERS`] and
+    /// [`CROSS_ORIGIN_HEADERS`] for the header policy.
+    ///
+    /// Only 301, 302, 303, 307 and 308 are followed. Other 3xx responses (such as
+    /// 300 or 304) are returned to the caller as ordinary responses.
     pub fn send(self) -> Result<RawResponse, HttpError> {
         let max_redirects = self.redirects.unwrap_or(0);
         let mut url = self.url.to_string();
+        let mut method = self.method.to_string();
         let mut headers = self.headers.clone();
-        let mut method = self.method;
         let mut body: Option<(String, Vec<u8>)> = self
             .body
             .as_ref()
@@ -98,9 +102,9 @@ impl<'a> Request<'a> {
         let mut hops = 0u32;
 
         loop {
-            let (response, location) = self.send_once(&url, method, &headers, body.as_ref())?;
+            let (response, location) = self.send_once(&url, &method, &headers, body.as_ref())?;
 
-            if !(300..400).contains(&response.status) {
+            if !is_followable_redirect(response.status) {
                 return Ok(response);
             }
 
@@ -115,15 +119,38 @@ impl<'a> Request<'a> {
                 )));
             }
 
-            url = redirect_target(&url, &location)?;
+            let next = redirect_target(&url, &location)?;
+            let cross_origin = !same_origin(&url, &next);
             hops += 1;
 
-            // A redirected request never carries credentials forward.
-            strip_credentials(&mut headers);
-            if method != "GET" {
-                method = "GET";
+            // Method: 301/302 turn a POST into a GET, 303 turns anything but a
+            // HEAD into a GET, and both drop the body. 307/308 keep the method
+            // and the body, so the body may only be resent to the same origin.
+            let becomes_get = match response.status {
+                301 | 302 => method == "POST",
+                303 => method != "HEAD",
+                _ => false,
+            };
+            if becomes_get {
+                method = "GET".to_string();
                 body = None;
+                headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+            } else if body.is_some() && cross_origin {
+                return Err(HttpError::Redirect(
+                    "refusing to resend a request body to a different origin".to_string(),
+                ));
             }
+
+            // Headers: credentials never travel on any redirect. Across origins
+            // only an explicit allowlist of non-sensitive headers is kept, so
+            // custom authentication headers are dropped even when their names are
+            // not known in advance.
+            strip_sensitive_headers(&mut headers);
+            if cross_origin {
+                keep_cross_origin_headers(&mut headers);
+            }
+
+            url = next;
         }
     }
 
@@ -229,6 +256,12 @@ pub fn redirect_target(current: &str, location: &str) -> Result<String, HttpErro
         .join(location.trim())
         .map_err(|_| HttpError::Redirect("the redirect location was invalid".to_string()))?;
 
+    if !target.username().is_empty() || target.password().is_some() {
+        return Err(HttpError::Redirect(
+            "refusing to follow a redirect to a URL with embedded credentials".to_string(),
+        ));
+    }
+
     let target_host = target.host_str().unwrap_or_default();
     let target_is_loopback = matches!(target_host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
     let allowed = target.scheme() == "https"
@@ -244,14 +277,55 @@ pub fn redirect_target(current: &str, location: &str) -> Result<String, HttpErro
     Ok(target.to_string())
 }
 
-/// Drop headers that must not travel across a redirect.
-fn strip_credentials(headers: &mut Vec<(String, String)>) {
+/// Headers that carry credentials or session state. These are removed on every
+/// redirect, including same-origin ones.
+pub const SENSITIVE_HEADERS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "x-api-key",
+    "api-key",
+    "x-auth-token",
+    "x-access-token",
+];
+
+/// The only headers forwarded to a different origin. Everything else is dropped,
+/// including custom headers whose names are not listed in [`SENSITIVE_HEADERS`].
+pub const CROSS_ORIGIN_HEADERS: &[&str] =
+    &["accept", "accept-encoding", "accept-language", "user-agent"];
+
+fn is_followable_redirect(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+/// Same scheme, host and effective port. Unparseable URLs count as cross-origin.
+fn same_origin(a: &str, b: &str) -> bool {
+    match (url::Url::parse(a), url::Url::parse(b)) {
+        (Ok(a), Ok(b)) => {
+            a.scheme() == b.scheme()
+                && a.host_str() == b.host_str()
+                && a.port_or_known_default() == b.port_or_known_default()
+        }
+        _ => false,
+    }
+}
+
+fn strip_sensitive_headers(headers: &mut Vec<(String, String)>) {
+    headers.retain(|(name, _)| !is_sensitive(name));
+}
+
+fn keep_cross_origin_headers(headers: &mut Vec<(String, String)>) {
     headers.retain(|(name, _)| {
-        !matches!(
-            name.to_ascii_lowercase().as_str(),
-            "authorization" | "cookie" | "proxy-authorization"
-        )
+        CROSS_ORIGIN_HEADERS
+            .iter()
+            .any(|allowed| name.eq_ignore_ascii_case(allowed))
     });
+}
+
+fn is_sensitive(name: &str) -> bool {
+    SENSITIVE_HEADERS
+        .iter()
+        .any(|sensitive| name.eq_ignore_ascii_case(sensitive))
 }
 
 /// Build a proxy from `HTTPS_PROXY` / `HTTP_PROXY` (and their lowercase forms).

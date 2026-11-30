@@ -3,6 +3,22 @@
 This changelog covers the Rust implementation in `rust/` only. The v1 Node.js
 changelog is at `../CHANGELOG.md` and continues independently.
 
+## Unreleased
+
+### Fixed
+
+- Redirects: 307 and 308 keep the method and body; 301, 302 and 303 convert the
+  request to a bodyless GET. Only 301, 302, 303, 307 and 308 are followed; other
+  3xx responses (for example 300 and 304) are returned as responses.
+- Redirects: a request body is never resent to a different origin.
+- Redirects: sensitive headers (`authorization`, `cookie`, `proxy-authorization`,
+  and common API-key and token headers) are removed on every hop. Across origins
+  only `accept`, `accept-encoding`, `accept-language` and `user-agent` are kept.
+- Redirects: a `Location` containing embedded credentials is refused.
+- Windows: a failed token-file replace no longer deletes the existing file first.
+- Response bodies over the limit return an error instead of a truncated body.
+- SDK URL checks parse the URL: plain http is allowed only to exact `127.0.0.1`.
+
 ## 2.0.0
 
 First release of the Rust implementation. Feature parity with v1 `0.1.4`.

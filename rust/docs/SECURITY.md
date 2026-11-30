@@ -32,7 +32,7 @@ rests on the release publisher).
 | Refresh race protection | in-process mutex + cross-process lock file + re-read after acquiring the lock |
 | URL validation | issuer must be HTTPS (except loopback), with no credentials, query or fragment; API paths are resolved against the issuer origin and containment-checked after normalisation |
 | Redirect rejection | every credentialed request (API, token endpoint) uses `redirects(0)`; a 3xx is an error, never followed |
-| Bounded redirects for downloads | redirects are followed **manually**: at most 5 hops for the unauthenticated SDK metadata/artifact requests, 0 everywhere else; each hop re-checks the scheme (`https → http` is refused, plain http only between loopback addresses) and drops `authorization`/`cookie`/`proxy-authorization`; integrity rests on the pinned SHA-256, not on the transport |
+| Bounded redirects for downloads | redirects are followed **manually**: at most 5 hops for the unauthenticated SDK metadata/artifact requests, 0 everywhere else; each hop re-checks the scheme (`https → http` is refused, plain http only between loopback addresses) and drops sensitive headers (`authorization`, `cookie`, `proxy-authorization`, API-key and token headers); across origins only `accept`, `accept-encoding`, `accept-language` and `user-agent` are forwarded, and a body is never resent to another origin; integrity rests on the pinned SHA-256, not on the transport |
 | Proxy support | `HTTPS_PROXY`/`HTTP_PROXY` are honoured, `NO_PROXY` respected, and loopback targets are never proxied |
 | Issuer pinning | `tokens.json` records its issuer; a session from another issuer is refused instead of being sent to the wrong service |
 | Timeouts | one deadline per request covering connect, headers and body reads |
