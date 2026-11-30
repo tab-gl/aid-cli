@@ -117,10 +117,9 @@ jobs:
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
 
-      - name: Windows file-replacement tests
-        if: runner.os == 'Windows'
+      - name: Run native token and lock tests
         shell: bash
-        run: cargo test --all-features windows_
+        run: cargo test --all-features token::tests
 
       - name: Run the binary (native)
         shell: bash

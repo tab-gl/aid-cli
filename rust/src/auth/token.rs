@@ -277,8 +277,10 @@ fn open_lock_file(lock: &Path) -> std::io::Result<fs::File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
-        options.share_mode(0x7);
+        // FILE_SHARE_READ | FILE_SHARE_WRITE. Deliberately omit
+        // FILE_SHARE_DELETE so the persistent lock path cannot be replaced
+        // while another process holds a lock on the open file.
+        options.share_mode(0x3);
     }
     options.open(lock)
 }
@@ -478,6 +480,24 @@ mod tests {
             "lock is free after release"
         );
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_lock_file_cannot_be_deleted_while_open() {
+        let dir = lock_dir("windows-delete-sharing");
+        let lock = dir.join("tokens.json.lock");
+        let file = open_lock_file(&lock).unwrap();
+        assert!(try_lock_exclusive(&file).unwrap());
+
+        assert!(
+            fs::remove_file(&lock).is_err(),
+            "an open lock file must not be replaceable while its handle is held"
+        );
+
+        drop(file);
+        fs::remove_file(&lock).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
