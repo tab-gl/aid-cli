@@ -8,7 +8,7 @@ files, same OAuth flow, no Node.js runtime.
   argument, exactly like v1).
 - **Location:** all code lives in `rust/` on `master`. The Node.js v1 CLI was
   discontinued and its source removed.
-- **Version:** `ace-id 2.0.1`.
+- **Version:** `ace-id 2.0.2`.
 
 ## Install
 
@@ -43,8 +43,8 @@ against `SHA256SUMS`, and put `aid` on your `PATH`.
 
 ```sh
 mkdir -p "$HOME/.local/bin"
-curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.0.1/aid-x86_64-unknown-linux-gnu
-curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.0.1/SHA256SUMS
+curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.0.2/aid-x86_64-unknown-linux-gnu
+curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.0.2/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 install -m 0755 aid-x86_64-unknown-linux-gnu "$HOME/.local/bin/aid"
 export PATH="$HOME/.local/bin:$PATH"
@@ -74,7 +74,7 @@ Install Termux, then run:
 ```sh
 pkg update
 pkg install curl coreutils
-curl -fL https://github.com/tab-gl/aid-cli/releases/download/v2.0.1/aid-aarch64-linux-android -o "$PREFIX/bin/aid"
+curl -fL https://github.com/tab-gl/aid-cli/releases/download/v2.0.2/aid-aarch64-linux-android -o "$PREFIX/bin/aid"
 chmod 755 "$PREFIX/bin/aid"
 aid --version
 ```

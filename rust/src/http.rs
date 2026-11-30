@@ -6,6 +6,7 @@
 //! * a bounded response body so a hostile server cannot exhaust memory.
 
 use std::io::Read;
+use std::net::IpAddr;
 use std::time::Duration;
 
 #[derive(Debug)]
@@ -168,12 +169,15 @@ impl<'a> Request<'a> {
         let mut builder = ureq::AgentBuilder::new().timeout(self.timeout).redirects(0);
         // v1 ignored proxy environment variables (undici does not read them);
         // v2 honours them so the CLI works behind a corporate proxy.
-        if let Some(proxy) = proxy_from_env(url) {
+        if let Some(proxy) = resolve_proxy(url)? {
             builder = builder.proxy(proxy);
         }
         let agent = builder.build();
 
         let mut request = agent.request(method, url);
+        if let Some(authorization) = proxy_authorization(url) {
+            request = request.set("proxy-authorization", &authorization);
+        }
         for (name, value) in headers {
             request = request.set(name, value);
         }
@@ -357,43 +361,189 @@ fn is_sensitive(name: &str) -> bool {
 /// Loopback targets and hosts listed in `NO_PROXY` bypass the proxy, so a local
 /// issuer (and the test suite) keeps working on a proxied machine.
 pub fn proxy_from_env(url: &str) -> Option<ureq::Proxy> {
-    let host = url::Url::parse(url)
-        .ok()
-        .and_then(|parsed| parsed.host_str().map(str::to_string))?;
-    let loopback = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
-    if loopback || no_proxy_matches(&host) {
+    resolve_proxy(url).ok().flatten()
+}
+
+/// Resolve the proxy for `url`. A configured but invalid proxy is an error:
+/// silently connecting directly would bypass the proxy the user asked for.
+fn resolve_proxy(url: &str) -> Result<Option<ureq::Proxy>, HttpError> {
+    let Some(raw) = proxy_setting(url) else {
+        return Ok(None);
+    };
+    // The proxy URL may carry credentials, so the error deliberately omits it.
+    let invalid = || {
+        HttpError::Transport("the HTTP proxy URL in HTTPS_PROXY/HTTP_PROXY is invalid".to_string())
+    };
+    if url::Url::parse(&raw).is_err() {
+        return Err(invalid());
+    }
+    ureq::Proxy::new(&raw).map(Some).map_err(|_| invalid())
+}
+
+/// The raw proxy URL that applies to `url`, or `None` when it goes direct.
+fn proxy_setting(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    let loopback = matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
+    let port = parsed.port_or_known_default().unwrap_or(0);
+    if loopback || no_proxy_matches(host, port) {
         return None;
     }
-    let is_https = url.starts_with("https://");
-    let candidates: [&str; 2] = if is_https {
+    let candidates: [&str; 2] = if url.starts_with("https://") {
         ["HTTPS_PROXY", "https_proxy"]
     } else {
         ["HTTP_PROXY", "http_proxy"]
     };
-    let raw = candidates
+    candidates
         .iter()
         .find_map(|name| std::env::var(name).ok())
         .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())?;
-    ureq::Proxy::new(&raw).ok()
+        .filter(|value| !value.is_empty())
 }
 
-/// True when `NO_PROXY` / `no_proxy` lists this host (suffix match, `*` = all).
-fn no_proxy_matches(host: &str) -> bool {
+/// `Proxy-Authorization` for a plain-HTTP request sent through a proxy.
+///
+/// ureq only sends proxy credentials on HTTPS CONNECT tunnels. For `http://`
+/// targets the request goes through the proxy in the clear, so the header is
+/// added here. It is never added for `https://`: inside a tunnel it would reach
+/// the origin server.
+fn proxy_authorization(url: &str) -> Option<String> {
+    if !url.starts_with("http://") {
+        return None;
+    }
+    let raw = proxy_setting(url)?;
+    let proxy = url::Url::parse(&raw).ok()?;
+    if proxy.username().is_empty() {
+        return None;
+    }
+    let user = percent_decode(proxy.username());
+    let password = percent_decode(proxy.password().unwrap_or(""));
+    Some(format!(
+        "Basic {}",
+        base64_encode(format!("{user}:{password}").as_bytes())
+    ))
+}
+
+/// Standard base64 with padding (RFC 4648).
+fn base64_encode(input: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = chunk.get(1).copied().unwrap_or(0);
+        let b2 = chunk.get(2).copied().unwrap_or(0);
+        let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        out.push(ALPHABET[(n >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// True when `NO_PROXY` / `no_proxy` lists this host and port.
+fn no_proxy_matches(host: &str, port: u16) -> bool {
     let Some(list) = std::env::var("NO_PROXY")
         .ok()
         .or_else(|| std::env::var("no_proxy").ok())
     else {
         return false;
     };
+    no_proxy_list_matches(&list, host, port)
+}
+
+/// Match `host:port` against a `NO_PROXY` list.
+///
+/// Entries may be `*`, a host or domain (`example.com`, `.example.com`), a
+/// `host:port`, an IP address, or a CIDR block (`10.0.0.0/8`, `fd00::/8`).
+/// Domains match themselves and their subdomains; IP addresses match exactly.
+pub(crate) fn no_proxy_list_matches(list: &str, host: &str, port: u16) -> bool {
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    let host_ip = host.parse::<IpAddr>().ok();
+
     list.split(',')
-        .map(|entry| entry.trim().trim_start_matches('.').to_lowercase())
+        .map(|entry| entry.trim().to_ascii_lowercase())
         .filter(|entry| !entry.is_empty())
         .any(|entry| {
-            entry == "*"
-                || host.eq_ignore_ascii_case(&entry)
-                || host.to_lowercase().ends_with(&format!(".{entry}"))
+            if entry == "*" {
+                return true;
+            }
+            if let Some((network, prefix)) = entry.split_once('/') {
+                let network = network.trim_start_matches('[').trim_end_matches(']');
+                return match (network.parse::<IpAddr>(), prefix.parse::<u8>(), host_ip) {
+                    (Ok(network), Ok(prefix), Some(ip)) => cidr_contains(network, prefix, ip),
+                    _ => false,
+                };
+            }
+            let (entry_host, entry_port) = split_host_port(&entry);
+            if entry_port.is_some_and(|wanted| wanted != port) {
+                return false;
+            }
+            if entry_host.parse::<IpAddr>().is_ok() {
+                return host == entry_host;
+            }
+            // Domain suffix rules never apply to an IP literal host.
+            if host_ip.is_some() {
+                return false;
+            }
+            let domain = entry_host.trim_start_matches('.');
+            !domain.is_empty() && (host == domain || host.ends_with(&format!(".{domain}")))
         })
+}
+
+/// Split `host`, `host:port`, `[v6]` or `[v6]:port` into host and optional port.
+/// A bare IPv6 address (which contains colons) is returned whole.
+fn split_host_port(entry: &str) -> (&str, Option<u16>) {
+    if let Some(rest) = entry.strip_prefix('[') {
+        if let Some((inside, after)) = rest.split_once(']') {
+            let port = after.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+            return (inside, port);
+        }
+        return (entry, None);
+    }
+    if entry.parse::<IpAddr>().is_ok() {
+        return (entry, None);
+    }
+    match entry.rsplit_once(':') {
+        Some((host, port)) => match port.parse::<u16>() {
+            Ok(port) => (host, Some(port)),
+            Err(_) => (entry, None),
+        },
+        None => (entry, None),
+    }
+}
+
+fn cidr_contains(network: IpAddr, prefix: u8, ip: IpAddr) -> bool {
+    match (network, ip) {
+        (IpAddr::V4(network), IpAddr::V4(ip)) if prefix <= 32 => {
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - prefix)
+            };
+            u32::from(network) & mask == u32::from(ip) & mask
+        }
+        (IpAddr::V6(network), IpAddr::V6(ip)) if prefix <= 128 => {
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - prefix)
+            };
+            u128::from(network) & mask == u128::from(ip) & mask
+        }
+        _ => false,
+    }
 }
 
 fn classify(transport: &ureq::Transport) -> HttpError {
@@ -463,6 +613,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn base64_matches_rfc4648_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"ops:s3cret"), "b3BzOnMzY3JldA==");
+    }
+
+    #[test]
+    fn no_proxy_domains_match_themselves_and_subdomains_only() {
+        assert!(no_proxy_list_matches("example.com", "example.com", 443));
+        assert!(no_proxy_list_matches("example.com", "a.example.com", 443));
+        assert!(no_proxy_list_matches(".example.com", "a.example.com", 443));
+        assert!(!no_proxy_list_matches("example.com", "notexample.com", 443));
+        assert!(!no_proxy_list_matches(
+            "example.com",
+            "example.com.evil.test",
+            443
+        ));
+        assert!(!no_proxy_list_matches("", "example.com", 443));
+        assert!(no_proxy_list_matches("*", "anything.test", 1));
+    }
+
+    #[test]
+    fn no_proxy_host_port_entries_only_match_that_port() {
+        assert!(no_proxy_list_matches(
+            "example.com:8080",
+            "example.com",
+            8080
+        ));
+        assert!(!no_proxy_list_matches(
+            "example.com:8080",
+            "example.com",
+            443
+        ));
+        assert!(no_proxy_list_matches("[fd00::1]:8443", "[fd00::1]", 8443));
+        assert!(!no_proxy_list_matches("[fd00::1]:8443", "[fd00::1]", 443));
+    }
+
+    #[test]
+    fn no_proxy_cidr_blocks_match_addresses_inside_them() {
+        assert!(no_proxy_list_matches("10.0.0.0/8", "10.1.2.3", 80));
+        assert!(!no_proxy_list_matches("10.0.0.0/8", "11.0.0.1", 80));
+        assert!(no_proxy_list_matches("192.168.1.0/24", "192.168.1.200", 80));
+        assert!(!no_proxy_list_matches("192.168.1.0/24", "192.168.2.1", 80));
+        assert!(no_proxy_list_matches("0.0.0.0/0", "8.8.8.8", 80));
+        assert!(no_proxy_list_matches("fd00::/8", "[fd12::5]", 443));
+        assert!(!no_proxy_list_matches("fd00::/8", "[fe80::5]", 443));
+        // A CIDR never matches a hostname or the other address family.
+        assert!(!no_proxy_list_matches("10.0.0.0/8", "service.internal", 80));
+        assert!(!no_proxy_list_matches("fd00::/8", "10.0.0.1", 80));
+        // Malformed prefixes match nothing.
+        assert!(!no_proxy_list_matches("10.0.0.0/99", "10.1.2.3", 80));
+    }
+
+    #[test]
+    fn no_proxy_ip_entries_match_exactly_not_as_suffixes() {
+        assert!(no_proxy_list_matches("10.0.0.1", "10.0.0.1", 80));
+        assert!(!no_proxy_list_matches("0.0.1", "10.0.0.1", 80));
+        assert!(!no_proxy_list_matches("10.0.0.1", "110.0.0.1", 80));
+    }
+
+    #[test]
     fn percent_decoding_handles_plus_and_escapes() {
         assert_eq!(percent_decode("a+b"), "a b");
         assert_eq!(percent_decode("%2F%3D"), "/=");
@@ -478,10 +691,12 @@ mod tests {
     }
 
     #[test]
-    fn no_proxy_suffix_matching() {
-        // Depends on the ambient NO_PROXY, so only assert the suffix rule.
-        assert!(!no_proxy_matches(
-            "definitely-not-in-any-no-proxy-list.example"
+    fn no_proxy_suffix_matching_ignores_unlisted_hosts() {
+        // Pure matcher: independent of the ambient NO_PROXY variable.
+        assert!(!no_proxy_list_matches(
+            "other.example",
+            "definitely-not-listed.example",
+            443
         ));
     }
 

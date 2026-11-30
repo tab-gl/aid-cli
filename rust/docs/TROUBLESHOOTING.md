@@ -95,12 +95,10 @@ Use an unauthenticated proxy, or add the host to `NO_PROXY`.
 
 ## `Timed out waiting for the Ace ID session lock…`
 
-Another `aid` process holds the lock and did not finish within 30 s. If no other
-`aid` process is running, remove the stale lock:
-
-```sh
-rm ~/.config/aidc/tokens.json.lock
-```
+Another `aid` process holds the lock and did not finish within 30 s. The lock is
+released automatically when that process exits. Look for a hung `aid` process
+(`ps aux | grep aid` on Unix, Task Manager on Windows) and stop it, then retry.
+Deleting `tokens.json.lock` is not needed and does not release a held lock.
 
 ## `An interrupted setup recovery record exists. Run \`aid setup --recover\` …`
 

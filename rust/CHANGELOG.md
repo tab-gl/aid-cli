@@ -3,7 +3,7 @@
 This changelog covers the Rust implementation in `rust/` only. The v1 Node.js
 changelog is at `../CHANGELOG.md` and continues independently.
 
-## Unreleased
+## 2.0.2 - 2026-11-30
 
 ### Added
 
@@ -13,6 +13,23 @@ changelog is at `../CHANGELOG.md` and continues independently.
 
 ### Fixed
 
+- Session lock: now an exclusive OS file lock (`flock` on Unix, `LockFileEx` on
+  Windows). The kernel releases it when a holder exits, so the PID and age-based
+  stale-lock removal, and its race, are gone. The lock file is kept in place.
+- Proxy: `NO_PROXY` supports `host:port`, CIDR blocks (`10.0.0.0/8`, `fd00::/8`)
+  and exact IP addresses; IP addresses are never matched as domain suffixes.
+- Proxy: an invalid `HTTPS_PROXY`/`HTTP_PROXY` URL is an error. It no longer
+  falls back to a direct connection.
+- Proxy: credentials in the proxy URL are sent to the proxy on plain-HTTP
+  requests. They are never sent on HTTPS tunnels.
+- SDK install: the package manager is stopped after
+  `AIDC_SDK_INSTALL_TIMEOUT_MS` (default 300 s), including its child processes,
+  and its output is capped at 64 KiB per stream.
+- OAuth callback: the wait is an absolute deadline. A client that trickles
+  bytes can no longer hold the login open past `AIDC_CALLBACK_TIMEOUT_MS`.
+- Dependencies: `url` 2.5.9 (RUSTSEC-2026-0592).
+- Files: SDK installation refuses to write through a symlinked project directory
+  (for example `libs -> /elsewhere`).
 - Redirects: 307 and 308 keep the method and body; 301, 302 and 303 convert the
   request to a bodyless GET. Only 301, 302, 303, 307 and 308 are followed; other
   3xx responses (for example 300 and 304) are returned as responses.

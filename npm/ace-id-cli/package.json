@@ -1,6 +1,6 @@
 {
   "name": "ace-id-cli",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Ace Identity Console - native CLI for AIDC applications and OAuth clients",
   "bin": { "aid": "bin/aid.js", "ace-id": "bin/aid.js", "aidc": "bin/aid.js" },
   "files": ["bin/", "darwin/", "linux/", "win32/", "android/", "README.md", "LICENSE"],
