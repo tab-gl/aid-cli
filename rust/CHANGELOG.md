@@ -25,6 +25,8 @@ changelog is at `../CHANGELOG.md` and continues independently.
 - OAuth callback: the wait is an absolute deadline. A client that trickles
   bytes can no longer hold the login open past `AIDC_CALLBACK_TIMEOUT_MS`.
 - Dependencies: `url` 2.5.9 (RUSTSEC-2026-0592).
+- Files: SDK installation refuses to write through a symlinked project directory
+  (for example `libs -> /elsewhere`).
 - Redirects: 307 and 308 keep the method and body; 301, 302 and 303 convert the
   request to a bodyless GET. Only 301, 302, 303, 307 and 308 are followed; other
   3xx responses (for example 300 and 304) are returned as responses.

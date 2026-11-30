@@ -69,6 +69,27 @@ pub fn ensure_within(root: &Path, path: &Path) -> Result<PathBuf> {
             "Refusing to write outside the project directory.",
         ));
     }
+    // A lexically clean path can still escape through a symlink (for example
+    // `libs -> /elsewhere`). Resolve the deepest existing ancestor and check it.
+    let canonical_root = root
+        .canonicalize()
+        .unwrap_or_else(|_| root_normalized.clone());
+    let mut existing = normalized.as_path();
+    while !existing.exists() {
+        match existing.parent() {
+            Some(parent) => existing = parent,
+            None => break,
+        }
+    }
+    if existing.starts_with(&root_normalized) {
+        if let Ok(resolved) = existing.canonicalize() {
+            if !resolved.starts_with(&canonical_root) {
+                return Err(AidError::new(
+                    "Refusing to write outside the project directory.",
+                ));
+            }
+        }
+    }
     Ok(normalized)
 }
 
@@ -92,6 +113,23 @@ pub fn normalize_lexically(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_directories_cannot_escape_the_project() {
+        let base = std::env::temp_dir().join(format!("aidc-escape-{}", std::process::id()));
+        let root = base.join("project");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("libs")).unwrap();
+
+        assert!(ensure_within(&root, Path::new("libs/library-release.aar")).is_err());
+        // A normal, non-symlinked directory and a not-yet-created path still work.
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        assert!(ensure_within(&root, Path::new("src/new/deep/file.txt")).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn xdg_config_home_is_respected() {
