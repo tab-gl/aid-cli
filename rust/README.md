@@ -26,7 +26,15 @@ scoop bucket add tab-gl https://github.com/tab-gl/scoop-bucket
 scoop install aid
 ```
 
-### Prebuilt binary (recommended)
+### npm
+
+```sh
+npm install -g ace-id-cli
+```
+
+Bundles the binaries for Linux, macOS, Windows and Android (Termux).
+
+### Prebuilt binary
 
 Download the binary for your platform from the v2 GitHub Releases page, verify it
 against `SHA256SUMS`, and put `aid` on your `PATH`.
@@ -35,8 +43,8 @@ against `SHA256SUMS`, and put `aid` on your `PATH`.
 
 ```sh
 mkdir -p "$HOME/.local/bin"
-curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.0.0/aid-x86_64-unknown-linux-gnu
-curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.0.0/SHA256SUMS
+curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.0.1/aid-x86_64-unknown-linux-gnu
+curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.0.1/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 install -m 0755 aid-x86_64-unknown-linux-gnu "$HOME/.local/bin/aid"
 export PATH="$HOME/.local/bin:$PATH"
@@ -66,7 +74,7 @@ Install Termux, then run:
 ```sh
 pkg update
 pkg install curl coreutils
-curl -fL https://github.com/tab-gl/aid-cli/releases/download/v2.0.0/aid-aarch64-linux-android -o "$PREFIX/bin/aid"
+curl -fL https://github.com/tab-gl/aid-cli/releases/download/v2.0.1/aid-aarch64-linux-android -o "$PREFIX/bin/aid"
 chmod 755 "$PREFIX/bin/aid"
 aid --version
 ```
@@ -176,15 +184,14 @@ See [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md).
 
 ## Migrating from v1
 
-v1 and v2 can coexist: they read and write the same `tokens.json` and
-`.aid.json`. Install the v2 binary, keep using the same commands, and remove the
-npm package when you are satisfied. Details, including the two deliberate
-behaviour changes, are in [`docs/MIGRATION.md`](docs/MIGRATION.md).
+v1 is discontinued and its npm package `ace-id` was unpublished. v2 reads and writes
+the same `tokens.json` and `.aid.json`, so existing sessions keep working. See
+[`docs/MIGRATION.md`](docs/MIGRATION.md).
 
 ## Verified behaviour
 
-`rust/REVIEW.md` records what was measured against the real v1 CLI and the real
-services: 81 differential cases (byte-identical output, request traces and config
+`rust/REVIEW.md` records the verification done while v1 still existed (the v1
+comparison tooling has since been removed): 81 differential cases (byte-identical output, request traces and config
 files), 12 v1⇄v2 interoperability checks including a simultaneous refresh race,
 live SDK download and `npm install`, and a fresh install/uninstall run.
 

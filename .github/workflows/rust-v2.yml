@@ -1,19 +1,24 @@
 name: Rust v2 CI
 
-# Rust v2 lives entirely under rust/ on the v2-rust branch. This workflow is
-# additive: the v1 workflow (.github/workflows/ci.yml) is untouched and keeps
-# validating the Node implementation on master.
+# Rust CLI CI. Source lives in rust/; npm/ holds the ace-id-cli wrapper that
+# bundles the release binaries. Runs on master and on PRs.
 
 on:
   push:
-    branches: [master, v2-rust]
+    branches: [master]
     tags: ['v2*']
     paths:
       - "rust/**"
+      - "npm/**"
+      - "README.md"
+      - "LICENSE"
       - ".github/workflows/rust-v2.yml"
   pull_request:
     paths:
       - "rust/**"
+      - "npm/**"
+      - "README.md"
+      - "LICENSE"
       - ".github/workflows/rust-v2.yml"
   workflow_dispatch:
 
@@ -271,8 +276,7 @@ jobs:
 
             Verify a download with `sha256sum -c SHA256SUMS --ignore-missing`.
 
-            These artifacts are independent of the v1 npm package (`ace-id`) and
-            do not replace any v1 release asset.
+            The same binaries are bundled in the `ace-id-cli` npm package.
 
   publish-npm:
     name: publish ace-id-cli to npm (single package)
