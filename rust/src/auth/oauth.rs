@@ -306,8 +306,7 @@ impl CallbackServer {
             match self.listener.accept() {
                 Ok((mut stream, _peer)) => {
                     stream.set_nonblocking(false)?;
-                    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-                    match handle_connection(&mut stream, expected_state) {
+                    match handle_connection(&mut stream, expected_state, deadline) {
                         CallbackOutcome::Code(code) => return Ok(code),
                         CallbackOutcome::Ignored => continue,
                         CallbackOutcome::Failed(message) => return Err(AidError::new(message)),
@@ -328,8 +327,12 @@ pub fn wait_for_callback(config: &Config, expected_state: &str) -> Result<String
     server.wait_for_code(config, expected_state)
 }
 
-fn handle_connection(stream: &mut TcpStream, expected_state: &str) -> CallbackOutcome {
-    let request = match read_request_head(stream) {
+fn handle_connection(
+    stream: &mut TcpStream,
+    expected_state: &str,
+    deadline: Instant,
+) -> CallbackOutcome {
+    let request = match read_request_head(stream, deadline) {
         Some(request) => request,
         None => {
             respond(stream, 400, &failure_html("Invalid callback request"));
@@ -393,10 +396,17 @@ fn handle_connection(stream: &mut TcpStream, expected_state: &str) -> CallbackOu
     }
 }
 
-fn read_request_head(stream: &mut TcpStream) -> Option<String> {
+/// Read the request head, giving up when the absolute callback `deadline`
+/// passes. Each read is bounded by the time remaining, so a client that trickles
+/// bytes cannot hold the login open past the deadline.
+fn read_request_head(stream: &mut TcpStream, deadline: Instant) -> Option<String> {
     let mut buffer = Vec::with_capacity(1024);
     let mut chunk = [0u8; 512];
     loop {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        stream
+            .set_read_timeout(Some(remaining.min(Duration::from_secs(2))))
+            .ok()?;
         let read = stream.read(&mut chunk).ok()?;
         if read == 0 {
             break;

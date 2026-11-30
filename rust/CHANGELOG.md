@@ -13,6 +13,18 @@ changelog is at `../CHANGELOG.md` and continues independently.
 
 ### Fixed
 
+- Proxy: `NO_PROXY` supports `host:port`, CIDR blocks (`10.0.0.0/8`, `fd00::/8`)
+  and exact IP addresses; IP addresses are never matched as domain suffixes.
+- Proxy: an invalid `HTTPS_PROXY`/`HTTP_PROXY` URL is an error. It no longer
+  falls back to a direct connection.
+- Proxy: credentials in the proxy URL are sent to the proxy on plain-HTTP
+  requests. They are never sent on HTTPS tunnels.
+- SDK install: the package manager is stopped after
+  `AIDC_SDK_INSTALL_TIMEOUT_MS` (default 300 s), including its child processes,
+  and its output is capped at 64 KiB per stream.
+- OAuth callback: the wait is an absolute deadline. A client that trickles
+  bytes can no longer hold the login open past `AIDC_CALLBACK_TIMEOUT_MS`.
+- Dependencies: `url` 2.5.9 (RUSTSEC-2026-0592).
 - Redirects: 307 and 308 keep the method and body; 301, 302 and 303 convert the
   request to a bodyless GET. Only 301, 302, 303, 307 and 308 are followed; other
   3xx responses (for example 300 and 304) are returned as responses.

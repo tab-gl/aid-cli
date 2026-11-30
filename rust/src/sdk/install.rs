@@ -5,8 +5,11 @@
 //!   digest and its downloaded bytes are both checked against the pinned SHA-256,
 //!   and only then is it written into `libs/`.
 
+use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -64,20 +67,16 @@ pub fn install_js_sdk(root: &Path, project: &Project) -> String {
     let (executable, args) = package_install_command(&manager, &project.sdk);
     let executable = executable_for_platform(&executable);
 
-    match Command::new(&executable)
-        .args(&args)
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .output()
-    {
+    let mut command = Command::new(&executable);
+    command.args(&args).current_dir(root);
+    let timeout = sdk_install_timeout();
+    match run_bounded(&mut command, timeout) {
         Ok(output) => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if !stdout.trim().is_empty() {
-                println!("{}", stdout.trim());
+            if !output.stdout.trim().is_empty() {
+                println!("{}", output.stdout.trim());
             }
-            if !stderr.trim().is_empty() {
-                eprintln!("{}", stderr.trim());
+            if !output.stderr.trim().is_empty() {
+                eprintln!("{}", output.stderr.trim());
             }
             if output.status.success() {
                 STATUS_INSTALLED.to_string()
@@ -90,13 +89,148 @@ pub fn install_js_sdk(root: &Path, project: &Project) -> String {
                 STATUS_INSTALL_FAILED.to_string()
             }
         }
-        Err(err) => {
+        Err(RunError::TimedOut) => {
+            warn(&format!(
+                "SDK install was skipped: {} did not finish within {}s and was stopped.",
+                executable,
+                timeout.as_secs()
+            ));
+            STATUS_INSTALL_FAILED.to_string()
+        }
+        Err(RunError::Io(err)) => {
             warn(&format!(
                 "SDK install was skipped after an install error. {err}"
             ));
             STATUS_INSTALL_FAILED.to_string()
         }
     }
+}
+
+/// Environment override for the package-manager timeout, in milliseconds.
+pub const SDK_INSTALL_TIMEOUT_ENV: &str = "AIDC_SDK_INSTALL_TIMEOUT_MS";
+const DEFAULT_SDK_INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+/// Bytes kept from each output stream. Output beyond this is drained and dropped.
+const MAX_INSTALL_OUTPUT: usize = 64 * 1024;
+const INSTALL_POLL: Duration = Duration::from_millis(50);
+const STREAM_GRACE: Duration = Duration::from_secs(2);
+
+fn sdk_install_timeout() -> Duration {
+    std::env::var(SDK_INSTALL_TIMEOUT_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|millis| *millis > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_SDK_INSTALL_TIMEOUT)
+}
+
+#[derive(Debug)]
+pub(crate) struct Captured {
+    pub status: ExitStatus,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Debug)]
+pub(crate) enum RunError {
+    Io(std::io::Error),
+    TimedOut,
+}
+
+/// Run `command` with a hard deadline and bounded output.
+///
+/// On timeout the child and its process group (Unix) or process tree (Windows)
+/// are killed, so a hung package manager cannot wedge setup. Output is read
+/// concurrently and capped, so a chatty process cannot exhaust memory or block
+/// on a full pipe.
+pub(crate) fn run_bounded(
+    command: &mut Command,
+    timeout: Duration,
+) -> std::result::Result<Captured, RunError> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // A process group lets the timeout reach grandchildren too.
+        command.process_group(0);
+    }
+    let mut child = command.spawn().map_err(RunError::Io)?;
+    let stdout = child.stdout.take().map(capture_stream);
+    let stderr = child.stderr.take().map(capture_stream);
+
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() >= timeout => {
+                terminate_tree(&mut child);
+                return Err(RunError::TimedOut);
+            }
+            Ok(None) => std::thread::sleep(INSTALL_POLL),
+            Err(err) => {
+                terminate_tree(&mut child);
+                return Err(RunError::Io(err));
+            }
+        }
+    };
+    Ok(Captured {
+        status,
+        stdout: collect_stream(stdout),
+        stderr: collect_stream(stderr),
+    })
+}
+
+fn capture_stream<R: Read + Send + 'static>(mut reader: R) -> mpsc::Receiver<String> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut kept: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => {
+                    let room = MAX_INSTALL_OUTPUT - kept.len();
+                    kept.extend_from_slice(&chunk[..read.min(room)]);
+                }
+            }
+        }
+        let _ = sender.send(String::from_utf8_lossy(&kept).into_owned());
+    });
+    receiver
+}
+
+fn collect_stream(receiver: Option<mpsc::Receiver<String>>) -> String {
+    // A grandchild may keep the pipe open after the child exits; do not wait on it.
+    receiver
+        .and_then(|receiver| receiver.recv_timeout(STREAM_GRACE).ok())
+        .unwrap_or_default()
+}
+
+fn terminate_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .arg("-KILL")
+            .arg("--")
+            .arg(format!("-{}", child.id()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn package_install_command(manager: &str, package: &str) -> (String, Vec<String>) {
@@ -261,6 +395,86 @@ pub fn install_for_project(config: &Config, root: &Path, project: &mut Project) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_run_bounded_stops_a_hung_process_at_the_deadline() {
+        let started = Instant::now();
+        let result = run_bounded(
+            Command::new("cmd").args(["/C", "ping -n 30 127.0.0.1 >NUL"]),
+            Duration::from_millis(500),
+        );
+        assert!(matches!(result, Err(RunError::TimedOut)));
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_bounded_stops_a_hung_process_at_the_deadline() {
+        let started = Instant::now();
+        let result = run_bounded(
+            Command::new("sh").args(["-c", "sleep 30"]),
+            Duration::from_millis(300),
+        );
+        assert!(matches!(result, Err(RunError::TimedOut)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_bounded_also_stops_grandchildren() {
+        let dir = std::env::temp_dir().join(format!("aidc-grandchild-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("pid");
+        let script = format!("sleep 60 & echo $! > '{}'; sleep 60", pid_file.display());
+        let result = run_bounded(
+            Command::new("sh").args(["-c", &script]),
+            Duration::from_millis(500),
+        );
+        assert!(matches!(result, Err(RunError::TimedOut)));
+
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let mut alive = true;
+        for _ in 0..40 {
+            let probe = Command::new("kill")
+                .args(["-0", pid.trim()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            alive = probe.success();
+            if !alive {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!alive, "grandchild {pid} survived the timeout");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_bounded_caps_captured_output() {
+        let output = run_bounded(
+            Command::new("sh").args(["-c", "head -c 5000000 /dev/zero"]),
+            Duration::from_secs(20),
+        )
+        .expect("finishes");
+        assert!(output.status.success());
+        assert!(output.stdout.len() <= MAX_INSTALL_OUTPUT);
+    }
+
+    #[test]
+    fn install_timeout_override_is_validated() {
+        // Invalid or zero values fall back to the default rather than disabling the limit.
+        std::env::set_var(SDK_INSTALL_TIMEOUT_ENV, "0");
+        assert_eq!(sdk_install_timeout(), DEFAULT_SDK_INSTALL_TIMEOUT);
+        std::env::set_var(SDK_INSTALL_TIMEOUT_ENV, "soon");
+        assert_eq!(sdk_install_timeout(), DEFAULT_SDK_INSTALL_TIMEOUT);
+        std::env::set_var(SDK_INSTALL_TIMEOUT_ENV, "1500");
+        assert_eq!(sdk_install_timeout(), Duration::from_millis(1500));
+        std::env::remove_var(SDK_INSTALL_TIMEOUT_ENV);
+    }
 
     fn fixture(tag: &str) -> std::path::PathBuf {
         let mut random = [0u8; 6];
