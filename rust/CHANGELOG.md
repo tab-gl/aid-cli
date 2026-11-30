@@ -3,7 +3,7 @@
 This changelog covers the Rust implementation in `rust/` only. The v1 Node.js
 changelog is at `../CHANGELOG.md` and continues independently.
 
-## Unreleased
+## 2.0.2 - 2026-11-30
 
 ### Added
 

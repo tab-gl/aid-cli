@@ -11,7 +11,7 @@ same files. There is no data migration step.
 | --- | --- | --- |
 | Runtime | Node.js 18+ | none (single binary) |
 | Install | `npm install -g ace-id` (unpublished) | `npm install -g ace-id-cli`, release binary on `PATH`, or `cargo build --release` |
-| Version string | `ace-id 0.1.4` | `ace-id 2.0.1` |
+| Version string | `ace-id 0.1.4` | `ace-id 2.0.2` |
 | Source location | removed (see `e6613e5`) | `rust/` on `master` |
 
 ## Steps
@@ -20,7 +20,7 @@ same files. There is no data migration step.
 2. Check the binary:
 
    ```sh
-   aid --version   # ace-id 2.0.1
+   aid --version   # ace-id 2.0.2
    aid whoami      # uses the existing v1 session, no re-login
    ```
 
