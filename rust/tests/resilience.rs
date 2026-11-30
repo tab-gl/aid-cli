@@ -387,6 +387,78 @@ fn redirects_to_untrusted_plain_http_hosts_are_refused() {
     assert!(redirect_target("https://api.example.com/a", "https://cdn.example.net/b").is_ok());
 }
 
+#[test]
+fn stale_entity_headers_are_removed_with_the_body() {
+    use ace_id_cli::http::Request;
+
+    let server = MockServer::start(vec![
+        Route::json("POST", "/a", 302, "").header("location", "/a-target"),
+        Route::json("GET", "/a-target", 200, "{}"),
+        Route::json("GET", "/plain", 302, "").header("location", "/plain-target"),
+        Route::json("GET", "/plain-target", 200, "{}"),
+    ]);
+
+    // A caller-supplied content-length on a bodyless GET would make the server
+    // wait for bytes that never come, so it must not reach the wire.
+    Request::new(
+        "GET",
+        &format!("{}/plain", server.base),
+        Duration::from_secs(5),
+    )
+    .header("content-length", "99")
+    .header("content-encoding", "gzip")
+    .follow_redirects(3)
+    .send()
+    .expect("bodyless GET should complete");
+    let plain = &server.requests_to("GET", "/plain-target")[0];
+    assert_eq!(plain.header("content-length"), None);
+    assert_eq!(plain.header("content-encoding"), None);
+
+    // POST converted to GET keeps no entity headers from the original request.
+    Request::new(
+        "POST",
+        &format!("{}/a", server.base),
+        Duration::from_secs(5),
+    )
+    .form("grant_type=refresh_token".to_string())
+    .header("content-encoding", "gzip")
+    .follow_redirects(3)
+    .send()
+    .expect("redirect should be followed");
+    let converted = &server.requests_to("GET", "/a-target")[0];
+    assert_eq!(converted.header("content-type"), None);
+    assert_eq!(converted.header("content-encoding"), None);
+    assert_eq!(converted.body, "");
+}
+
+#[test]
+fn a_300_response_body_reaches_the_caller() {
+    use ace_id_cli::http::Request;
+
+    let server = MockServer::start(vec![Route::json(
+        "GET",
+        "/choices",
+        300,
+        r#"{"choices":["a","b"]}"#,
+    )
+    .header("location", "/target")]);
+
+    let response = Request::new(
+        "GET",
+        &format!("{}/choices", server.base),
+        Duration::from_secs(5),
+    )
+    .follow_redirects(3)
+    .send()
+    .expect("300 is returned, not followed");
+    assert_eq!(response.status, 300);
+    assert_eq!(
+        String::from_utf8_lossy(&response.body),
+        r#"{"choices":["a","b"]}"#
+    );
+    assert!(server.requests_to("GET", "/target").is_empty());
+}
+
 /* ── Lock recovery and crashes ───────────────────────────────────────────── */
 
 #[test]

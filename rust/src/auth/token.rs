@@ -5,7 +5,7 @@
 //! existing `tokens.json` written by the Node CLI keeps working.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -261,6 +261,28 @@ pub fn with_token_lock<T>(callback: impl FnOnce() -> Result<T>) -> Result<T> {
 }
 
 fn acquire(lock: &Path) -> std::io::Result<fs::File> {
+    acquire_with(lock, |file| {
+        let payload = format!(
+            "{{\"pid\":{},\"created_at\":{}}}",
+            std::process::id(),
+            util::now_ms()
+        );
+        file.write_all(payload.as_bytes())?;
+        file.sync_all()
+    })
+}
+
+/// Create the lock file exclusively and initialise it. If initialisation fails,
+/// the partially written lock is removed so that it cannot strand the next
+/// process: an empty lock has no owner PID and would otherwise block it until
+/// the stale-lock age expires, which is longer than the wait budget.
+///
+/// Only a file this call created is ever removed. If `create_new` fails because
+/// another process holds the lock, that error is returned untouched.
+fn acquire_with(
+    lock: &Path,
+    initialize: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> std::io::Result<fs::File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -269,26 +291,28 @@ fn acquire(lock: &Path) -> std::io::Result<fs::File> {
         options.mode(storage::PRIVATE_FILE_MODE);
     }
     let mut file = options.open(lock)?;
-    let payload = format!(
-        "{{\"pid\":{},\"created_at\":{}}}",
-        std::process::id(),
-        util::now_ms()
-    );
-    file.write_all(payload.as_bytes())?;
-    file.sync_all()?;
+    if let Err(err) = initialize(&mut file) {
+        drop(file);
+        let _ = fs::remove_file(lock);
+        return Err(err);
+    }
     Ok(file)
 }
 
 fn remove_stale_lock(lock: &Path) -> Result<()> {
-    let metadata = match fs::metadata(lock) {
-        Ok(metadata) => metadata,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err.into()),
+    // Everything that decides staleness comes from one open handle, so the PID,
+    // the age and the identity all describe the same file.
+    let Some(handle) = open_lock(lock)? else {
+        return Ok(());
     };
+    let before = lock_identity(&handle)?;
+    let metadata = handle.metadata()?;
 
-    let owner_pid = fs::read_to_string(lock)
+    let mut raw = String::new();
+    let owner_pid = (&handle)
+        .read_to_string(&mut raw)
         .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|_| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|value| value.get("pid").and_then(Value::as_i64));
 
     match owner_pid {
@@ -308,14 +332,16 @@ fn remove_stale_lock(lock: &Path) -> Result<()> {
             }
         }
     }
+    drop(handle);
 
-    // Re-check identity so a freshly acquired lock is not removed.
-    let latest = match fs::metadata(lock) {
-        Ok(metadata) => metadata,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err.into()),
+    // Re-check identity so a lock acquired since then is never removed. The check
+    // and the removal are not one atomic step, so a lock replaced in between can
+    // still be removed; the window is microseconds and only dead owners qualify.
+    let Some(current) = open_lock(lock)? else {
+        return Ok(());
     };
-    if lock_identity(&latest) == lock_identity(&metadata) {
+    if lock_identity(&current)? == before {
+        drop(current);
         match fs::remove_file(lock) {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -325,16 +351,100 @@ fn remove_stale_lock(lock: &Path) -> Result<()> {
     Ok(())
 }
 
-fn lock_identity(metadata: &fs::Metadata) -> (u64, Option<SystemTime>, u64) {
-    #[cfg(unix)]
+/// Open an existing lock file for inspection. `None` if it no longer exists.
+fn open_lock(lock: &Path) -> Result<Option<fs::File>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
     {
-        use std::os::unix::fs::MetadataExt;
-        (metadata.ino(), metadata.modified().ok(), metadata.len())
+        use std::os::windows::fs::OpenOptionsExt;
+        // Never block the lock holder or a concurrent check.
+        options.share_mode(0x7); // FILE_SHARE_READ | WRITE | DELETE
     }
-    #[cfg(not(unix))]
-    {
-        (0, metadata.modified().ok(), metadata.len())
+    match options.open(lock) {
+        Ok(file) => Ok(Some(file)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
     }
+}
+
+/// What makes two open lock files the same file. Equal identities mean "the same
+/// lock that was judged stale"; any difference means a new lock was created.
+#[derive(Debug, PartialEq, Eq)]
+struct LockIdentity {
+    /// Device and inode (Unix) or volume serial and file index (Windows).
+    file: (u64, u64),
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn lock_identity(file: &fs::File) -> std::io::Result<LockIdentity> {
+    let metadata = file.metadata()?;
+    Ok(LockIdentity {
+        file: file_id(file)?,
+        modified: metadata.modified().ok(),
+        len: metadata.len(),
+    })
+}
+
+#[cfg(unix)]
+fn file_id(file: &fs::File) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+/// The Windows file index comes from `GetFileInformationByHandle`. `std`'s stable
+/// `file_index` API needs a newer toolchain than this crate's `rust-version`.
+#[cfg(windows)]
+fn file_id(file: &fs::File) -> std::io::Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: [u32; 2],
+        last_access_time: [u32; 2],
+        last_write_time: [u32; 2],
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(
+            file: *mut std::ffi::c_void,
+            information: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+
+    let mut info = ByHandleFileInformation {
+        file_attributes: 0,
+        creation_time: [0; 2],
+        last_access_time: [0; 2],
+        last_write_time: [0; 2],
+        volume_serial_number: 0,
+        file_size_high: 0,
+        file_size_low: 0,
+        number_of_links: 0,
+        file_index_high: 0,
+        file_index_low: 0,
+    };
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let index = (u64::from(info.file_index_high) << 32) | u64::from(info.file_index_low);
+    Ok((u64::from(info.volume_serial_number), index))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_id(_file: &fs::File) -> std::io::Result<(u64, u64)> {
+    Ok((0, 0))
 }
 
 /// Liveness probe used for stale lock recovery.
@@ -463,6 +573,78 @@ mod tests {
         drop(handle);
         fs::remove_file(&lock).unwrap();
         assert!(acquire(&lock).is_ok());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn lock_is_removed_when_initialisation_fails() {
+        let dir = std::env::temp_dir().join(format!("ace-lock-init-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("tokens.json.lock");
+
+        let failed = acquire_with(&lock, |file| {
+            file.write_all(b"{\"pid\":")?;
+            Err(std::io::Error::other("injected write failure"))
+        });
+        assert!(failed.is_err());
+        assert!(!lock.exists(), "a partial lock must not be left behind");
+
+        // The next process can acquire it immediately, with no stale-lock wait.
+        let handle = acquire(&lock).expect("lock is free after a failed initialisation");
+        drop(handle);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn lock_is_removed_when_sync_fails() {
+        let dir = std::env::temp_dir().join(format!("ace-lock-sync-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("tokens.json.lock");
+
+        let failed = acquire_with(&lock, |file| {
+            file.write_all(b"{\"pid\":1,\"created_at\":1}")?;
+            Err(std::io::Error::other("injected sync failure"))
+        });
+        assert!(failed.is_err());
+        assert!(!lock.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_held_lock_is_never_removed_by_a_failed_contender() {
+        let dir = std::env::temp_dir().join(format!("ace-lock-held-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("tokens.json.lock");
+
+        let holder = acquire(&lock).unwrap();
+        let contender = acquire_with(&lock, |_| Ok(()));
+        assert_eq!(
+            contender.unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(
+            lock.exists(),
+            "the holder's lock must survive a failed contender"
+        );
+        drop(holder);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_lock_identity_distinguishes_distinct_files() {
+        // Two lock files with the same length and timestamp must not compare equal.
+        let dir = std::env::temp_dir().join(format!("ace-lock-id-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("first.lock");
+        let second = dir.join("second.lock");
+        fs::write(&first, b"same").unwrap();
+        fs::write(&second, b"same").unwrap();
+
+        let a = lock_identity(&fs::File::open(&first).unwrap()).unwrap();
+        let b = lock_identity(&fs::File::open(&second).unwrap()).unwrap();
+        assert_ne!(a, b, "distinct files must have distinct identities");
+        assert_eq!(a, lock_identity(&fs::File::open(&first).unwrap()).unwrap());
         fs::remove_dir_all(&dir).ok();
     }
 

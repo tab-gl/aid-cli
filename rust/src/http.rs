@@ -100,6 +100,10 @@ impl<'a> Request<'a> {
             .as_ref()
             .map(|(ct, bytes)| ((*ct).to_string(), bytes.clone()));
         let mut hops = 0u32;
+        if body.is_none() {
+            // A request without a body must not announce one.
+            without_body_headers(&mut headers);
+        }
 
         loop {
             let (response, location) = self.send_once(&url, &method, &headers, body.as_ref())?;
@@ -134,7 +138,7 @@ impl<'a> Request<'a> {
             if becomes_get {
                 method = "GET".to_string();
                 body = None;
-                headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+                without_body_headers(&mut headers);
             } else if body.is_some() && cross_origin {
                 return Err(HttpError::Redirect(
                     "refusing to resend a request body to a different origin".to_string(),
@@ -191,8 +195,10 @@ impl<'a> Request<'a> {
         let location = response.header("location").map(str::to_string);
         let content_type = response.header("content-type").map(str::to_string);
 
-        if (300..400).contains(&status) {
-            // No body is read for a redirect; the caller decides what to do.
+        if is_followable_redirect(status) {
+            // A redirect that will be followed has no body the caller needs.
+            // Non-followable 3xx responses (300, 304, ...) fall through and are
+            // read like any other response, within the body limit.
             return Ok((
                 RawResponse {
                     status,
@@ -308,6 +314,24 @@ fn same_origin(a: &str, b: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Entity headers describe a body. They are removed together with the body, so
+/// a request sent without one never carries a stale `content-length` (which
+/// would make the server wait for bytes that never arrive).
+const BODY_HEADERS: &[&str] = &[
+    "content-type",
+    "content-length",
+    "content-encoding",
+    "transfer-encoding",
+];
+
+fn without_body_headers(headers: &mut Vec<(String, String)>) {
+    headers.retain(|(name, _)| {
+        !BODY_HEADERS
+            .iter()
+            .any(|entity| name.eq_ignore_ascii_case(entity))
+    });
 }
 
 fn strip_sensitive_headers(headers: &mut Vec<(String, String)>) {
@@ -531,6 +555,43 @@ mod tests {
         ));
         let response = fetch_with_limit(chunked(&body), 300).expect("within limit");
         assert_eq!(response.body, body);
+    }
+
+    #[test]
+    fn non_followable_3xx_bodies_are_returned_within_the_limit() {
+        let body = b"{\"choices\":[1,2]}";
+        let response = fetch_with_limit(
+            format!(
+                "HTTP/1.1 300 Multiple Choices\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .into_bytes()
+            .into_iter()
+            .chain(body.iter().copied())
+            .collect(),
+            1024,
+        )
+        .expect("300 is a response");
+        assert_eq!(response.status, 300);
+        assert_eq!(response.body, body);
+    }
+
+    #[test]
+    fn oversized_non_followable_3xx_body_is_refused() {
+        let body = [b'x'; 64];
+        let error = fetch_with_limit(
+            format!(
+                "HTTP/1.1 300 Multiple Choices\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .into_bytes()
+            .into_iter()
+            .chain(body.iter().copied())
+            .collect(),
+            16,
+        )
+        .expect_err("over limit");
+        assert!(matches!(error, HttpError::BodyTooLarge(16)));
     }
 
     #[test]

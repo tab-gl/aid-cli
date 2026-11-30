@@ -18,6 +18,15 @@ changelog is at `../CHANGELOG.md` and continues independently.
 - Windows: a failed token-file replace no longer deletes the existing file first.
 - Response bodies over the limit return an error instead of a truncated body.
 - SDK URL checks parse the URL: plain http is allowed only to exact `127.0.0.1`.
+- Session lock: a failed lock initialisation removes the partial lock file, so
+  it no longer blocks the next process for the full stale-lock age.
+- Session lock (Windows): stale-lock identity uses the real file index, not
+  the length and modified time, so a new lock is not mistaken for a stale one.
+- Non-followable 3xx responses (for example 300) return their body, within the
+  body limit.
+- Requests sent without a body no longer carry `content-length`,
+  `content-encoding` or `transfer-encoding`, and redirects that drop the body
+  remove them too.
 
 ## 2.0.0
 
