@@ -24,6 +24,7 @@ pub fn run(argv: &[String]) -> i32 {
             return 1;
         }
     }
+    crate::update::maybe_notify(argv);
     0
 }
 

@@ -5,6 +5,12 @@ changelog is at `../CHANGELOG.md` and continues independently.
 
 ## Unreleased
 
+### Added
+
+- Update notice: after a successful command on a terminal, `aid` reports when a
+  newer release is available. It checks at most once a day, caches the result,
+  never installs anything, and is disabled by `AIDC_NO_UPDATE_CHECK`.
+
 ### Fixed
 
 - Redirects: 307 and 308 keep the method and body; 301, 302 and 303 convert the

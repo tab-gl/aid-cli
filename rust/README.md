@@ -182,6 +182,15 @@ v2 additionally honours `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` (v1 does not) and
 accepts `AIDC_SDK_RELEASE_BASE` to install the Android SDK from a mirror.
 See [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md).
 
+### Update notices
+
+When a newer release exists, `aid` prints one line to stderr after a successful
+command. It checks GitHub at most once every 24 hours and caches the result in
+`aidc/update-check.json` in the configuration directory. Nothing is downloaded or
+installed. The check is skipped when stderr is not a terminal, with `--json`,
+when `CI` is set, or when `AIDC_NO_UPDATE_CHECK` is set. See
+[CONFIGURATION](docs/CONFIGURATION.md).
+
 ## Migrating from v1
 
 v1 is discontinued and its npm package `ace-id` was unpublished. v2 reads and writes

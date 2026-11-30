@@ -13,4 +13,5 @@ pub mod http;
 pub mod project;
 pub mod sdk;
 pub mod terminal;
+pub mod update;
 pub mod util;
