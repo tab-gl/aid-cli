@@ -61,7 +61,6 @@ fn simultaneous_refreshes_keep_a_valid_session() {
     }
 
     assert_session_intact(&env);
-    assert!(!lock_path(&env).exists(), "no lock may be left behind");
     // Each process re-reads the session under the lock, so only the first one
     // to get there should need to refresh.
     assert_eq!(server.requests_to("POST", "/token").len(), 1);
@@ -90,7 +89,6 @@ fn logout_racing_refreshes_always_ends_signed_out() {
             !env.tokens_path().exists(),
             "round {round}: a refresh that finished after logout must not restore the session"
         );
-        assert!(!lock_path(&env).exists(), "round {round}: lock left behind");
     }
 }
 
@@ -113,7 +111,6 @@ fn concurrent_stale_lock_recovery_never_hangs_or_fails() {
     }
     // Recovery must not burn the whole 30-second wait budget.
     assert!(started.elapsed() < Duration::from_secs(25));
-    assert!(!lock_path(&env).exists());
     assert!(!env.tokens_path().exists());
 }
 
@@ -141,7 +138,6 @@ fn a_killed_lock_holder_does_not_block_the_next_process() {
         .expect("logout");
     assert!(output.status.success(), "{}", stderr_of(&output));
     assert!(started.elapsed() < Duration::from_secs(10));
-    assert!(!lock_path(&env).exists());
 }
 
 #[test]

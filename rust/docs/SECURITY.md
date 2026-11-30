@@ -55,13 +55,12 @@ Include the version (`aid --version`), the platform and a reproduction.
   issuers. Pointing the CLI at a different issuer means the same `tokens.json`
   holds a session for that issuer; `sync` refuses to operate on a project linked to
   another issuer, but `login` will overwrite the stored session.
-- The lock file is advisory. A crash at exactly the wrong moment can leave a stale
-  lock; it is recovered automatically once the owning pid is gone or after 60 s,
-  and the error message tells you which file to delete if recovery ever fails.
-- **Proxy authentication is unsupported.** `ureq` 2.x sends no `Proxy-Authorization`
-  and does not retry a 407, so a proxy that demands credentials fails with
-  `Request failed (407): …` rather than working silently. Use an unauthenticated
-  proxy or `NO_PROXY`.
+- The session lock is an OS file lock. A crashed or killed holder releases it
+  automatically; the lock file is left in place and is harmless.
+- **Proxy credentials** from `HTTPS_PROXY`/`HTTP_PROXY` are sent to that proxy only:
+  on HTTPS via CONNECT and on plain HTTP by the CLI. They are never sent to the
+  origin, on redirects, or into error text. The CLI does not retry a 407, so a proxy
+  that rejects the credentials fails with `Request failed (407): …`.
 - TLS trust uses the bundled `webpki-roots` set. A TLS-inspecting proxy (corporate
   MITM, some CI sandboxes) fails with `tls connection init failed`; there is no
   `AIDC_CA_BUNDLE` yet. Workaround for the Android SDK: download

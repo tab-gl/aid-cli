@@ -471,7 +471,6 @@ fn a_lock_left_by_a_dead_process_is_recovered() {
 
     let output = env.run(&["logout"], &[]);
     assert!(output.status.success(), "{}", stderr_of(&output));
-    assert!(!lock_path(&env).exists(), "the stale lock must be removed");
     assert!(!env.tokens_path().exists());
 }
 
@@ -493,7 +492,6 @@ fn an_ancient_lock_without_a_pid_is_recovered() {
 
     let output = env.run(&["logout"], &[]);
     assert!(output.status.success(), "{}", stderr_of(&output));
-    assert!(!lock_path(&env).exists());
 }
 
 #[test]
@@ -528,7 +526,6 @@ fn logout_during_a_refresh_leaves_no_session() {
         refresh.status.code(),
         stderr_of(&refresh)
     );
-    assert!(!lock_path(&env).exists(), "no lock file may be left behind");
 }
 
 /* ── Storage failures ────────────────────────────────────────────────────── */

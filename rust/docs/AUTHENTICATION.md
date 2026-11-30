@@ -87,10 +87,11 @@ An access token is refreshed when `now + AIDC_REFRESH_LEEWAY_MS >= expires_at`
 Coordination happens in two layers:
 
 1. **In-process:** a mutex makes concurrent threads share one refresh.
-2. **Cross-process:** a lock file (`tokens.json.lock`, mode 0600, holding
-   `{pid, created_at}`) serialises refreshes between CLI processes. A lock is
-   treated as stale when its owning pid is gone, or after 60 s; the lock identity
-   (inode/mtime) is re-checked before unlinking. After acquiring the lock the
+2. **Cross-process:** an exclusive OS file lock on `tokens.json.lock` (`flock`
+   on Unix, `LockFileEx` on Windows) serialises refreshes between CLI processes.
+   The kernel releases the lock when its holder exits, even if killed, so there
+   are no stale-lock heuristics. The lock file (mode 0600) is kept in place and
+   records `{pid, created_at}` for diagnostics only. After acquiring the lock the
    token file is re-read, so a process that waited on another's refresh simply
    reuses the new token instead of refreshing twice.
 

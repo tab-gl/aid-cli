@@ -13,6 +13,9 @@ changelog is at `../CHANGELOG.md` and continues independently.
 
 ### Fixed
 
+- Session lock: now an exclusive OS file lock (`flock` on Unix, `LockFileEx` on
+  Windows). The kernel releases it when a holder exits, so the PID and age-based
+  stale-lock removal, and its race, are gone. The lock file is kept in place.
 - Proxy: `NO_PROXY` supports `host:port`, CIDR blocks (`10.0.0.0/8`, `fd00::/8`)
   and exact IP addresses; IP addresses are never matched as domain suffixes.
 - Proxy: an invalid `HTTPS_PROXY`/`HTTP_PROXY` URL is an error. It no longer
