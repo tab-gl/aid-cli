@@ -85,6 +85,130 @@ fn redirect_budget_is_enforced() {
 }
 
 #[test]
+fn redirect_statuses_apply_method_and_body_rules() {
+    use ace_id_cli::http::Request;
+
+    let cases = [
+        (301, "POST", "GET", false),
+        (302, "POST", "GET", false),
+        (303, "POST", "GET", false),
+        (303, "PUT", "GET", false),
+        (303, "HEAD", "HEAD", false),
+        (301, "PUT", "PUT", true),
+        (302, "PUT", "PUT", true),
+        (307, "POST", "POST", true),
+        (308, "POST", "POST", true),
+    ];
+
+    for (status, method, expected_method, preserves_body) in cases {
+        let server = MockServer::start(vec![
+            Route::json(method, "/moved", status, "").header("location", "/target"),
+            Route::json(expected_method, "/target", 200, "ok"),
+        ]);
+        let mut request = Request::new(
+            method,
+            &format!("{}/moved", server.base),
+            Duration::from_secs(5),
+        )
+        .follow_redirects(1);
+        if method != "HEAD" {
+            request.body = Some(("text/plain", b"payload".to_vec()));
+        }
+        request.send().unwrap_or_else(|error| {
+            panic!("{status} {method} redirect failed: {error:?}")
+        });
+
+        let target = server.requests_to(expected_method, "/target");
+        assert_eq!(target.len(), 1, "{status} {method} target method");
+        assert_eq!(
+            target[0].body,
+            if preserves_body { "payload" } else { "" },
+            "{status} {method} body behavior"
+        );
+    }
+}
+
+#[test]
+fn custom_headers_are_not_forwarded_across_origins() {
+    use ace_id_cli::http::Request;
+
+    let destination = MockServer::start(vec![Route::json(
+        "GET",
+        "/target",
+        200,
+        r#"{"ok":true}"#,
+    )]);
+    let source = MockServer::start(vec![
+        Route::json("GET", "/moved", 302, "")
+            .header("location", &format!("{}/target", destination.base)),
+    ]);
+
+    Request::new(
+        "GET",
+        &format!("{}/moved", source.base),
+        Duration::from_secs(5),
+    )
+    .header("x-api-key", "must-not-leak")
+    .header("x-acme-auth-token", "must-not-leak-either")
+    .header("x-correlation-id", "custom-header-is-not-forwarded")
+    .header("accept", "application/json")
+    .follow_redirects(1)
+    .send()
+    .expect("cross-origin redirect should complete");
+
+    let requests = destination.requests_to("GET", "/target");
+    assert_eq!(requests.len(), 1);
+    let target = &requests[0];
+    assert_eq!(target.header("x-api-key"), None);
+    assert_eq!(target.header("x-acme-auth-token"), None);
+    assert_eq!(target.header("x-correlation-id"), None);
+    assert_eq!(target.header("accept"), Some("application/json"));
+}
+
+#[test]
+fn same_origin_redirect_keeps_non_credential_custom_headers() {
+    use ace_id_cli::http::Request;
+
+    let server = MockServer::start(vec![
+        Route::json("GET", "/moved", 302, "").header("location", "/target"),
+        Route::json("GET", "/target", 200, r#"{"ok":true}"#),
+    ]);
+
+    Request::new(
+        "GET",
+        &format!("{}/moved", server.base),
+        Duration::from_secs(5),
+    )
+    .header("x-correlation-id", "same-origin-value")
+    .follow_redirects(1)
+    .send()
+    .expect("same-origin redirect should complete");
+
+    let target = &server.requests_to("GET", "/target")[0];
+    assert_eq!(target.header("x-correlation-id"), Some("same-origin-value"));
+}
+
+#[test]
+fn unsupported_three_hundred_status_is_not_followed() {
+    use ace_id_cli::http::{HttpError, Request};
+
+    let server = MockServer::start(vec![
+        Route::json("GET", "/not-modified", 304, "").header("location", "/target"),
+        Route::json("GET", "/target", 200, "must-not-be-requested"),
+    ]);
+
+    let result = Request::new(
+        "GET",
+        &format!("{}/not-modified", server.base),
+        Duration::from_secs(5),
+    )
+    .follow_redirects(1)
+    .send();
+    assert!(matches!(result, Err(HttpError::Redirect(_))));
+    assert!(server.requests_to("GET", "/target").is_empty());
+}
+
+#[test]
 fn credentials_are_not_forwarded_across_a_redirect() {
     use ace_id_cli::http::Request;
 

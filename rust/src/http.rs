@@ -85,7 +85,8 @@ impl<'a> Request<'a> {
     ///
     /// Redirects are followed manually (the agent never follows them), so the
     /// CLI controls every hop: the budget, the scheme (no https → http
-    /// downgrade), and the headers (credentials are dropped).
+    /// downgrade), and the headers (credentials are stripped and custom
+    /// headers are kept within their original origin).
     pub fn send(self) -> Result<RawResponse, HttpError> {
         let max_redirects = self.redirects.unwrap_or(0);
         let mut url = self.url.to_string();
@@ -115,15 +116,32 @@ impl<'a> Request<'a> {
                 )));
             }
 
-            url = redirect_target(&url, &location)?;
-            hops += 1;
+            let status = response.status;
+            if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+                return Err(HttpError::Redirect(format!(
+                    "refusing to follow unsupported redirect status {status}"
+                )));
+            }
 
-            // A redirected request never carries credentials forward.
+            let next_url = redirect_target(&url, &location)?;
+            if !same_origin(&url, &next_url) {
+                // An arbitrary custom header may contain an API key or other
+                // credential. Across origins, forward only standard headers
+                // that are safe for a different recipient.
+                strip_cross_origin_headers(&mut headers);
+            }
+            // Standard credentials are never forwarded, even on same-origin
+            // redirects. Custom headers survive only same-origin hops.
             strip_credentials(&mut headers);
-            if method != "GET" {
+
+            if should_switch_to_get(status, method) {
                 method = "GET";
                 body = None;
+                strip_entity_headers(&mut headers);
             }
+
+            url = next_url;
+            hops += 1;
         }
     }
 
@@ -242,6 +260,47 @@ pub fn redirect_target(current: &str, location: &str) -> Result<String, HttpErro
         )));
     }
     Ok(target.to_string())
+}
+
+/// Return whether a redirect changes the request method to GET.
+///
+/// 301/302 retain historical POST-to-GET behavior, 303 switches every method
+/// except HEAD to GET, and 307/308 preserve both method and body.
+fn should_switch_to_get(status: u16, method: &str) -> bool {
+    match status {
+        301 | 302 => method.eq_ignore_ascii_case("POST"),
+        303 => !method.eq_ignore_ascii_case("HEAD"),
+        _ => false,
+    }
+}
+
+fn same_origin(left: &str, right: &str) -> bool {
+    match (url::Url::parse(left), url::Url::parse(right)) {
+        (Ok(left), Ok(right)) => left.origin() == right.origin(),
+        _ => false,
+    }
+}
+
+/// Across origins, retain only standard non-credential request headers.
+/// This deliberately drops unknown/custom headers because their meaning cannot
+/// be inferred safely (for example, `X-Api-Key` or vendor-specific auth).
+fn strip_cross_origin_headers(headers: &mut Vec<(String, String)>) {
+    headers.retain(|(name, _)| {
+        matches!(
+            name.to_ascii_lowercase().as_str(),
+            "accept" | "accept-encoding" | "accept-language" | "cache-control" | "content-type" | "user-agent"
+        )
+    });
+}
+
+/// Remove entity headers when redirect semantics discard the request body.
+fn strip_entity_headers(headers: &mut Vec<(String, String)>) {
+    headers.retain(|(name, _)| {
+        !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "content-type" | "content-length" | "transfer-encoding"
+        )
+    });
 }
 
 /// Drop headers that must not travel across a redirect.
