@@ -410,7 +410,11 @@ pub fn failure_detailed(err: &crate::error::AidError) {
         return;
     }
 
-    eprintln!("\n{} {}", paint_stderr(ERROR, glyph("✗", "[err]")), safe_msg);
+    eprintln!(
+        "\n{} {}",
+        paint_stderr(ERROR, glyph("✗", "[err]")),
+        safe_msg
+    );
     if !is_quiet() && details.code != "CLI_USAGE" {
         if let Some(suggestion) = &details.suggestion {
             let safe_sug = crate::util::sanitize_terminal_text(suggestion, true);

@@ -49,7 +49,12 @@ pub fn run(ctx: &DoctorContext, options: &DoctorOptions) -> DoctorReport {
     } else {
         println!("\n  {}", bold("PLANNED REPAIRS"));
         for item in &planned_repairs {
-            println!("    {} {}  {}", dim(&item.action), bold(&item.repair_id), item.summary);
+            println!(
+                "    {} {}  {}",
+                dim(&item.action),
+                bold(&item.repair_id),
+                item.summary
+            );
         }
         println!();
         confirm(&format!(

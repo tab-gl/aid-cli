@@ -26,7 +26,10 @@ pub fn plan(ctx: &DoctorContext, repair_id: &str, check_id: &str) -> PlannedRepa
             Some(path) => (
                 path.display().to_string(),
                 "chmod 0600".to_string(),
-                format!("Restrict token file permissions on {} to 0600.", path.display()),
+                format!(
+                    "Restrict token file permissions on {} to 0600.",
+                    path.display()
+                ),
             ),
             None => (
                 "(unavailable)".to_string(),
@@ -40,7 +43,10 @@ pub fn plan(ctx: &DoctorContext, repair_id: &str, check_id: &str) -> PlannedRepa
                 (
                     lock.display().to_string(),
                     "chmod 0600".to_string(),
-                    format!("Restrict session lock permissions on {} to 0600.", lock.display()),
+                    format!(
+                        "Restrict session lock permissions on {} to 0600.",
+                        lock.display()
+                    ),
                 )
             }
             None => (
@@ -69,7 +75,10 @@ pub fn plan(ctx: &DoctorContext, repair_id: &str, check_id: &str) -> PlannedRepa
             (
                 path.display().to_string(),
                 "chmod 0600".to_string(),
-                format!("Restrict {CONFIG_FILE} permissions on {} to 0600.", path.display()),
+                format!(
+                    "Restrict {CONFIG_FILE} permissions on {} to 0600.",
+                    path.display()
+                ),
             )
         }
         CLEAN_STALE_TEMP_FILES => match &ctx.config_dir {

@@ -236,7 +236,10 @@ mod tests {
     #[test]
     fn isolates_tokens_per_profile() {
         let base = Path::new("/cfg/aidc");
-        assert_eq!(tokens_file_for(base, None), PathBuf::from("/cfg/aidc/tokens.json"));
+        assert_eq!(
+            tokens_file_for(base, None),
+            PathBuf::from("/cfg/aidc/tokens.json")
+        );
         assert_eq!(
             tokens_file_for(base, Some("default")),
             PathBuf::from("/cfg/aidc/tokens.json")

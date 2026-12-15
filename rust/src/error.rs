@@ -346,13 +346,7 @@ impl AidError {
                         "commands",
                     )
                 } else if lower.contains("usage:") || lower.contains("unknown flag") {
-                    (
-                        "CLI_USAGE",
-                        "Invalid arguments",
-                        None,
-                        None,
-                        "commands",
-                    )
+                    ("CLI_USAGE", "Invalid arguments", None, None, "commands")
                 } else if lower.contains("aidc_") || lower.contains("unknown profile") {
                     (
                         "CFG_INVALID",

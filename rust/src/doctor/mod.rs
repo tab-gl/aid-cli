@@ -469,7 +469,10 @@ OPTIONS
         ("--verbose", "Show detailed evidence for every check"),
         ("--json", "Emit machine-readable JSON (schema_version: 1)"),
         ("--fix", "Apply safe, reversible local repairs"),
-        ("--dry-run", "Preview planned repairs without modifying files"),
+        (
+            "--dry-run",
+            "Preview planned repairs without modifying files",
+        ),
         ("-y, --yes", "Apply planned repairs without prompting"),
         ("--report", "Print a secret-safe Markdown diagnostic report"),
         ("--offline", "Skip checks that require network access"),

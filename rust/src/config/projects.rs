@@ -121,11 +121,7 @@ pub fn entry_from_dir(
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
-        .or_else(|| {
-            dir.file_name()
-                .and_then(|n| n.to_str())
-                .map(str::to_string)
-        })
+        .or_else(|| dir.file_name().and_then(|n| n.to_str()).map(str::to_string))
         .unwrap_or_else(|| abs.clone());
     let name = custom_name
         .map(str::trim)

@@ -138,7 +138,11 @@ fn select_numbered(
 ) -> Result<Option<usize>> {
     println!("\n  {title}");
     for (idx, opt) in options.iter().enumerate() {
-        let marker = if idx == default_index { " (default)" } else { "" };
+        let marker = if idx == default_index {
+            " (default)"
+        } else {
+            ""
+        };
         match &opt.description {
             Some(desc) => println!("  {}) {} - {}{marker}", idx + 1, opt.label, desc),
             None => println!("  {}) {}{marker}", idx + 1, opt.label),

@@ -153,7 +153,7 @@ fn sdk_rename_to_ace_id_and_version_pinning() {
     let env = Env::new("sdk-pin");
     env.write(
         "package.json",
-        r#"{"name":"web","dependencies":{"ace-id":"^0.2.5"}}"#,
+        r#"{"name":"web","dependencies":{"react":"^19.0.0","ace-id":"^0.2.5"}}"#,
     );
     env.write(
         "node_modules/ace-id/package.json",

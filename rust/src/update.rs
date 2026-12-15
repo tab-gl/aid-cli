@@ -85,8 +85,10 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
 /// Compare two semver strings (with optional leading `v` and optional
 /// `-prerelease` identifiers) using SemVer 2.0 precedence (`2.1.0 > 2.1.0-rc.2
 /// > 2.1.0-rc.1 > 2.1.0-beta.1 > 2.0.9`).
+type ParsedSemver = ((u64, u64, u64), Option<Vec<String>>);
+
 pub fn compare_semver(left: &str, right: &str) -> Option<std::cmp::Ordering> {
-    let parse_full = |raw: &str| -> Option<((u64, u64, u64), Option<Vec<String>>)> {
+    let parse_full = |raw: &str| -> Option<ParsedSemver> {
         let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
         let without_build = trimmed.split('+').next()?;
         let (core, pre) = match without_build.split_once('-') {
