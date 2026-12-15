@@ -112,6 +112,7 @@ pub fn normalize(command: &str, args: &[String]) -> (&'static str, Vec<String>) 
         "sync" => ("sync", args.to_vec()),
         "test-auth" => ("test-auth", args.to_vec()),
         "doctor" => ("doctor", args.to_vec()),
+        "sdk" => ("sdk", args.to_vec()),
         _ => ("", args.to_vec()),
     }
 }
@@ -144,6 +145,7 @@ fn run_command(argv: &[String]) -> Result<()> {
         "clients" => commands::clients::run(&args),
         "link" => commands::link::run(&args),
         "sync" => commands::sync::run(&args),
+        "sdk" => commands::sdk::run(&args),
         "doctor" => crate::doctor::run(&args),
         "" => Err(AidError::new(format!("Unknown command: {command}"))),
         _ => Err(AidError::new(format!("Unknown command: {command}"))),
@@ -187,6 +189,10 @@ pub fn print_help() {
         (
             "sync [--dry-run]",
             "Preview or apply remote metadata changes for this folder",
+        ),
+        (
+            "sdk <status|install|upgrade|repair>",
+            "Inspect or manage the project's Ace ID SDK",
         ),
         ("clients", "Manage OAuth clients"),
         ("version", "Show CLI version"),

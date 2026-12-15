@@ -13,13 +13,17 @@ use crate::cli::commands::non_empty;
 use crate::config::project_config::{self, CONFIG_FILE};
 use crate::config::{storage, Config};
 use crate::error::{AidError, Result};
-use crate::terminal::{fields, success};
+use crate::terminal::{fields, json_output, success};
 
-pub const USAGE: &str = "Usage: aid sync [<app_id>] [--dry-run]";
+pub const USAGE: &str = "Usage: aid sync [<app_id>] [--dry-run] [--json]";
 
-const OPTIONS: [args::Opt; 1] = [flag("dry-run", None)];
+const OPTIONS: [args::Opt; 2] = [flag("dry-run", None), flag("json", None)];
 
 pub fn run(argv: &[String]) -> Result<()> {
+    if argv.len() == 1 && matches!(argv[0].as_str(), "--help" | "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
     let config = Config::from_env()?;
     let parsed = args::parse(argv, &OPTIONS).map_err(|_| AidError::new(USAGE))?;
 
@@ -27,7 +31,8 @@ pub fn run(argv: &[String]) -> Result<()> {
     // v1 treats an empty argument as "no app given" (`appId && dryRun`).
     let app_id = non_empty(positionals.first().map(String::as_str)).map(str::to_string);
     let dry_run = parsed.flag("dry-run");
-    if positionals.len() > 1 || (app_id.is_some() && dry_run) {
+    let as_json = parsed.flag("json");
+    if positionals.len() > 1 || (app_id.is_some() && (dry_run || as_json)) {
         return Err(AidError::new(USAGE));
     }
 
@@ -40,13 +45,19 @@ pub fn run(argv: &[String]) -> Result<()> {
         .map_err(|err| AidError::new(format!("Could not inspect project directory: {err}")))?;
     let config_path = root.join(CONFIG_FILE);
 
-    let snapshot_raw = match storage::read_to_string(&config_path)? {
-        Some(raw) => raw,
-        None => {
+    let snapshot_raw = match storage::read_to_string_checked(&config_path) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => {
             return Err(AidError::new(
                 "No .aid.json found. Run `aid link <app_id>` first.",
             ))
         }
+        Err(err) if err.kind() == crate::error::ErrorKind::InvalidFileType => {
+            return Err(AidError::new(
+                ".aid.json must be a regular file, not a symlink. The file was left untouched.",
+            ))
+        }
+        Err(err) => return Err(err),
     };
     let current: Map<String, Value> = match serde_json::from_str::<Value>(&snapshot_raw) {
         Ok(Value::Object(object)) => object,
@@ -134,42 +145,14 @@ pub fn run(argv: &[String]) -> Result<()> {
     }
 
     if let (Some(client), Some(client_id)) = (&client, &linked_client_id) {
-        let client_matches = client.is_object()
-            && client.get("client_id").and_then(Value::as_str) == Some(client_id.as_str());
-        if !client_matches {
-            return Err(AidError::new(
-                "The linked OAuth client response was invalid or belongs to another application. Local configuration was not changed.",
-            ));
-        }
-        if let Some(client_app) = client.get("app_id").and_then(Value::as_str) {
-            if client_app != remote_app_id {
-                return Err(AidError::new(
-                    "The linked OAuth client response was invalid or belongs to another application. Local configuration was not changed.",
-                ));
-            }
-        }
-        if let Some(uris) = client.get("redirect_uris") {
-            if !uris
-                .as_array()
-                .map(|uris| uris.iter().all(Value::is_string))
-                .unwrap_or(false)
-            {
-                return Err(AidError::new(
-                    "The linked OAuth client returned invalid redirect URIs. Local configuration was not changed.",
-                ));
-            }
-        }
-        if let Some(scopes) = client.get("scopes") {
-            if !scopes
-                .as_array()
-                .map(|scopes| scopes.iter().all(Value::is_string))
-                .unwrap_or(false)
-            {
-                return Err(AidError::new(
-                    "The linked OAuth client returned invalid scopes. Local configuration was not changed.",
-                ));
-            }
-        }
+        crate::cli::commands::link::validate_client_payload(
+            client,
+            client_id,
+            &remote_app_id,
+            "The linked OAuth client",
+            "response was invalid or belongs to another application. Local configuration was not changed.",
+            "Local configuration was not changed.",
+        )?;
     }
 
     // Only metadata the server actually supplied is rewritten; every other
@@ -231,8 +214,20 @@ pub fn run(argv: &[String]) -> Result<()> {
 
     let changes = diff_metadata(&current, &next);
 
-    println!("\nSYNC PLAN");
     if changes.is_empty() {
+        if as_json {
+            json_output(&serde_json::json!({
+                "schema_version": 1,
+                "app_id": remote_app_id,
+                "client_id": linked_client_id,
+                "dry_run": dry_run,
+                "applied": false,
+                "changes": [],
+                "config": CONFIG_FILE,
+            }));
+            return Ok(());
+        }
+        println!("\nSYNC PLAN");
         println!("  No metadata changes detected. Local configuration is already up to date.");
         let app_name = app
             .get("name")
@@ -259,19 +254,63 @@ pub fn run(argv: &[String]) -> Result<()> {
         return Ok(());
     }
 
-    for change in &changes {
-        println!("  {}: {} -> {}", change.field, change.before, change.after);
-    }
     if dry_run {
+        if as_json {
+            let change_items: Vec<Value> = changes
+                .iter()
+                .map(|c| serde_json::json!({ "field": c.field, "before": c.before, "after": c.after }))
+                .collect();
+            json_output(&serde_json::json!({
+                "schema_version": 1,
+                "app_id": remote_app_id,
+                "client_id": linked_client_id,
+                "dry_run": true,
+                "applied": false,
+                "changes": change_items,
+                "config": CONFIG_FILE,
+            }));
+            return Ok(());
+        }
+        println!("\nSYNC PLAN");
+        for change in &changes {
+            println!("  {}: {} -> {}", change.field, change.before, change.after);
+        }
         println!("\nDry run complete. No files were changed.");
         return Ok(());
     }
 
+    if !as_json {
+        println!("\nSYNC PLAN");
+        for change in &changes {
+            println!("  {}: {} -> {}", change.field, change.before, change.after);
+        }
+    }
+
     // Refuse to clobber an edit made while the remote requests were in flight.
-    let latest = storage::read_to_string(&config_path)?;
+    let latest = storage::read_to_string_checked(&config_path)?;
     if latest.as_deref() != Some(snapshot_raw.as_str()) {
+        let detail = latest
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .and_then(|val| val.as_object().cloned())
+            .map(|latest_map| {
+                let mut keys: Vec<String> = current
+                    .keys()
+                    .chain(latest_map.keys())
+                    .filter(|k| current.get(*k) != latest_map.get(*k))
+                    .cloned()
+                    .collect();
+                keys.sort();
+                keys.dedup();
+                if keys.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Changed keys: {}.", keys.join(", "))
+                }
+            })
+            .unwrap_or_default();
         return Err(AidError::new(format!(
-            "{CONFIG_FILE} changed while sync was running. No local changes were written; rerun the sync."
+            "{CONFIG_FILE} changed while sync was running. No local changes were written; rerun the sync.{detail}"
         )));
     }
 
@@ -280,6 +319,24 @@ pub fn run(argv: &[String]) -> Result<()> {
         Value::String(crate::util::now_iso8601()),
     );
     project_config::write(&config_path, &next)?;
+
+    if as_json {
+        let change_items: Vec<Value> = changes
+            .iter()
+            .map(|c| serde_json::json!({ "field": c.field, "before": c.before, "after": c.after }))
+            .collect();
+        json_output(&serde_json::json!({
+            "schema_version": 1,
+            "app_id": remote_app_id,
+            "client_id": linked_client_id,
+            "dry_run": false,
+            "applied": true,
+            "changes": change_items,
+            "synced_at": next.get("synced_at"),
+            "config": CONFIG_FILE,
+        }));
+        return Ok(());
+    }
 
     let app_name = app
         .get("name")

@@ -6,6 +6,7 @@ pub mod link;
 pub mod list_options;
 pub mod login;
 pub mod logout;
+pub mod sdk;
 pub mod setup;
 pub mod sync;
 pub mod test_auth;

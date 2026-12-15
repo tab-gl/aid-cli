@@ -24,7 +24,7 @@ pub fn run(argv: &[String]) -> Result<()> {
     };
 
     match sub {
-        "" | "help" | "--help" => {
+        "" | "help" | "--help" | "-h" => {
             print_help();
             Ok(())
         }

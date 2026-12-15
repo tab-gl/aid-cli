@@ -5,19 +5,22 @@ use serde_json::{Map, Value};
 use crate::api::api_get_json;
 use crate::api::client::encode_segment;
 use crate::cli::args::{self, flag, value};
-use crate::cli::commands::list_options::string_list;
 use crate::cli::commands::non_empty;
 use crate::config::project_config::{self, CONFIG_FILE};
 use crate::config::Config;
-use crate::error::{AidError, Result};
+use crate::error::{AidError, ErrorKind, Result};
 use crate::project::detect_project;
-use crate::terminal::{fields, success};
+use crate::terminal::{fields, success, warn};
 
 pub const USAGE: &str = "Usage: aid link <app_id> [--client <client_id>] [--force]";
 
 const OPTIONS: [args::Opt; 2] = [value("client", Some('c')), flag("force", Some('f'))];
 
 pub fn run(argv: &[String]) -> Result<()> {
+    if argv.len() == 1 && matches!(argv[0].as_str(), "--help" | "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
     let config = Config::from_env()?;
     let parsed = args::parse(argv, &OPTIONS).map_err(|_| AidError::new(USAGE))?;
 
@@ -54,7 +57,16 @@ pub fn run(argv: &[String]) -> Result<()> {
     }
 
     let project = detect_project()?;
-    let existing = project_config::read(&config_path, CONFIG_FILE)?;
+    let existing = match project_config::read(&config_path, CONFIG_FILE) {
+        Ok(existing) => existing,
+        Err(err) if parsed.flag("force") && err.kind() == ErrorKind::InvalidJson => {
+            warn(&format!(
+                "Existing {CONFIG_FILE} contains invalid JSON; replacing it because --force was passed."
+            ));
+            None
+        }
+        Err(err) => return Err(err),
+    };
     let same_app = existing
         .as_ref()
         .map(|existing| {
@@ -125,47 +137,52 @@ pub fn run(argv: &[String]) -> Result<()> {
 /// Ensure an OAuth client exists and belongs to `app_id`.
 pub fn validate_client(config: &Config, client_id: &str, app_id: &str) -> Result<()> {
     let client = api_get_json(config, &format!("/clients/{}", encode_segment(client_id)))?;
-    if !client.is_object() {
-        return Err(AidError::new(
-            "The OAuth client is invalid or belongs to another application. No local changes were made.",
-        ));
-    }
-    if client.get("client_id").and_then(Value::as_str) != Some(client_id) {
-        return Err(AidError::new(
-            "The OAuth client is invalid or belongs to another application. No local changes were made.",
-        ));
+    validate_client_payload(
+        &client,
+        client_id,
+        app_id,
+        "The OAuth client",
+        "is invalid or belongs to another application. No local changes were made.",
+        "No local changes were made.",
+    )
+}
+
+/// Validate an already-fetched OAuth client JSON payload against `client_id` and `app_id`.
+pub fn validate_client_payload(
+    client: &Value,
+    client_id: &str,
+    app_id: &str,
+    subject: &str,
+    mismatch_detail: &str,
+    unchanged_suffix: &str,
+) -> Result<()> {
+    if !client.is_object() || client.get("client_id").and_then(Value::as_str) != Some(client_id) {
+        return Err(AidError::new(format!("{subject} {mismatch_detail}")));
     }
     if let Some(client_app) = client.get("app_id").and_then(Value::as_str) {
         if client_app != app_id {
-            return Err(AidError::new(
-                "The OAuth client is invalid or belongs to another application. No local changes were made.",
-            ));
+            return Err(AidError::new(format!("{subject} {mismatch_detail}")));
         }
     }
     if let Some(uris) = client.get("redirect_uris") {
         if !uris
             .as_array()
-            .map(|uris| uris.iter().all(Value::is_string))
-            .unwrap_or(false)
+            .is_some_and(|uris| uris.iter().all(Value::is_string))
         {
-            return Err(AidError::new(
-                "The OAuth client returned invalid redirect URIs. No local changes were made.",
-            ));
+            return Err(AidError::new(format!(
+                "{subject} returned invalid redirect URIs. {unchanged_suffix}"
+            )));
         }
     }
     if let Some(scopes) = client.get("scopes") {
         if !scopes
             .as_array()
-            .map(|scopes| scopes.iter().all(Value::is_string))
-            .unwrap_or(false)
+            .is_some_and(|scopes| scopes.iter().all(Value::is_string))
         {
-            return Err(AidError::new(
-                "The OAuth client returned invalid scopes. No local changes were made.",
-            ));
+            return Err(AidError::new(format!(
+                "{subject} returned invalid scopes. {unchanged_suffix}"
+            )));
         }
     }
-    // Touch the helper so unused-import warnings stay meaningful if the shape
-    // of the check changes.
-    let _ = string_list(client.get("redirect_uris"));
     Ok(())
 }
