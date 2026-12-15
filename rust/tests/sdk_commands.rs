@@ -15,11 +15,11 @@ fn sdk_status_json_reports_compatible_and_incompatible_js_sdks() {
     let env = Env::new("sdk-status-js");
     env.write(
         "package.json",
-        r#"{"name":"demo","dependencies":{"next":"14.0.0","ace-id-sdk":"^1.2.0"}}"#,
+        r#"{"name":"demo","dependencies":{"next":"14.0.0","ace-id":"^1.2.0"}}"#,
     );
     env.write(
-        "node_modules/ace-id-sdk/package.json",
-        r#"{"name":"ace-id-sdk","version":"1.5.0"}"#,
+        "node_modules/ace-id/package.json",
+        r#"{"name":"ace-id","version":"1.5.0"}"#,
     );
 
     let out = env.run(&["sdk", "status", "--json"], &[]);
@@ -27,7 +27,7 @@ fn sdk_status_json_reports_compatible_and_incompatible_js_sdks() {
     let doc = parse_json(&out);
     assert_eq!(doc["schema_version"], 1);
     assert_eq!(doc["project_type"], "next");
-    assert_eq!(doc["sdk"], "ace-id-sdk");
+    assert_eq!(doc["sdk"], "ace-id");
     assert_eq!(doc["sdk_mode"], "build");
     assert_eq!(doc["declared_version"], "^1.2.0");
     assert_eq!(doc["installed_version"], "1.5.0");
@@ -36,8 +36,8 @@ fn sdk_status_json_reports_compatible_and_incompatible_js_sdks() {
 
     // Lower-bound violation: 1.0.0 does not satisfy ^1.2.0.
     env.write(
-        "node_modules/ace-id-sdk/package.json",
-        r#"{"name":"ace-id-sdk","version":"1.0.0"}"#,
+        "node_modules/ace-id/package.json",
+        r#"{"name":"ace-id","version":"1.0.0"}"#,
     );
     let out = env.run(&["sdk", "status", "--json"], &[]);
     assert!(out.status.success());

@@ -36,7 +36,7 @@ fn project() -> Project {
     Project {
         kind: "node".to_string(),
         label: "test".to_string(),
-        sdk: "ace-id-sdk".to_string(),
+        sdk: "ace-id".to_string(),
         sdk_mode: SdkMode::Build,
         package_manager: Some("npm".to_string()),
         sdk_path: None,

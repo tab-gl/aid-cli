@@ -57,7 +57,7 @@ fn setup_creates_resources_and_writes_project_config() {
         serde_json::json!(["openid", "profile", "email", "offline_access"])
     );
     assert_eq!(document["project_type"], "vanilla");
-    assert_eq!(document["sdk"], "ace-id-sdk");
+    assert_eq!(document["sdk"], "ace-id");
     assert!(
         !env.exists(".aid-setup-recovery.json"),
         "journal must be cleared"
@@ -114,7 +114,7 @@ fn setup_skips_an_sdk_that_is_already_declared() {
     env.seed_tokens("at-1", 3_600_000, None);
     env.write(
         "package.json",
-        r#"{"name":"demo","dependencies":{"next":"14.0.0","ace-id-sdk":"1.0.0"}}"#,
+        r#"{"name":"demo","dependencies":{"next":"14.0.0","ace-id":"1.0.0"}}"#,
     );
 
     let output = env.run(&["setup"], &[("AIDC_ISSUER", &server.base)]);
@@ -132,7 +132,7 @@ fn setup_inspects_an_existing_config_without_creating_resources() {
     let env = Env::new("setup-existing");
     env.seed_tokens("at-1", 3_600_000, None);
     let original = format!(
-        r#"{{"issuer":"{}","app_id":"a1","client_id":"c1","project_type":"vanilla","framework":"Vanilla JavaScript","sdk":"ace-id-sdk"}}"#,
+        r#"{{"issuer":"{}","app_id":"a1","client_id":"c1","project_type":"vanilla","framework":"Vanilla JavaScript","sdk":"ace-id"}}"#,
         server.base
     );
     env.write(".aid.json", &original);
@@ -157,7 +157,7 @@ fn setup_reports_drift_and_suggests_repairs() {
     env.write(
         ".aid.json",
         &format!(
-            r#"{{"issuer":"{}","app_id":"a1","project_type":"react","framework":"React","sdk":"ace-id-sdk"}}"#,
+            r#"{{"issuer":"{}","app_id":"a1","project_type":"react","framework":"React","sdk":"ace-id"}}"#,
             server.base
         ),
     );
