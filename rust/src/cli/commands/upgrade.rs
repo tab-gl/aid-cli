@@ -397,11 +397,11 @@ fn delegated_command(source: &str, version: Option<&str>) -> (String, Vec<String
         }
         "homebrew" => (
             "brew".to_string(),
-            vec!["upgrade".to_string(), "aid-cli".to_string()],
+            vec!["upgrade".to_string(), "aid".to_string()],
         ),
         "scoop" => (
             "scoop".to_string(),
-            vec!["update".to_string(), "aid-cli".to_string()],
+            vec!["update".to_string(), "aid".to_string()],
         ),
         _ => (String::new(), Vec::new()),
     }

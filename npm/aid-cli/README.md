@@ -8,7 +8,7 @@ files, same OAuth flow, no Node.js runtime.
   argument, exactly like v1).
 - **Location:** all code lives in `rust/` on `master`. The Node.js v1 CLI was
   discontinued and its source removed.
-- **Version:** `ace-id 2.0.2`.
+- **Version:** `ace-id 2.1.0-rc.1`.
 
 ## Install
 
@@ -29,10 +29,23 @@ scoop install aid
 ### npm
 
 ```sh
-npm install -g ace-id-cli
+npm install -g @tab-gl/aid-cli
 ```
 
-Bundles the binaries for Linux, macOS, Windows and Android (Termux).
+To install a release candidate:
+
+```sh
+npm install -g @tab-gl/aid-cli@next
+```
+
+### Cargo
+
+```sh
+cargo install aid-cli --locked
+```
+
+Bundles the binaries for Linux, macOS, Windows and Android (Termux) in the npm
+package.
 
 ### Prebuilt binary
 
@@ -43,8 +56,8 @@ against `SHA256SUMS`, and put `aid` on your `PATH`.
 
 ```sh
 mkdir -p "$HOME/.local/bin"
-curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.0.2/aid-x86_64-unknown-linux-gnu
-curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.0.2/SHA256SUMS
+curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.1.0-rc.1/aid-x86_64-unknown-linux-gnu
+curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.1.0-rc.1/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 install -m 0755 aid-x86_64-unknown-linux-gnu "$HOME/.local/bin/aid"
 export PATH="$HOME/.local/bin:$PATH"
@@ -53,9 +66,10 @@ aid --version
 
 #### Windows (PowerShell)
 
-Download `aid-x86_64-pc-windows-msvc.exe` and `SHA256SUMS` from the release.
-Verify the checksum with a SHA-256 utility, then place `aid-x86_64-pc-windows-msvc.exe`
-in a directory on your `PATH` and rename it to `aid.exe`.
+Download `aid-x86_64-pc-windows-msvc.exe` (or `aid-aarch64-pc-windows-msvc.exe`
+for Windows on ARM64) and `SHA256SUMS` from the release. Verify the checksum
+with `Get-FileHash`, then place the binary on your `PATH` and rename it to
+`aid.exe`.
 
 #### macOS
 
@@ -74,7 +88,7 @@ Install Termux, then run:
 ```sh
 pkg update
 pkg install curl coreutils
-curl -fL https://github.com/tab-gl/aid-cli/releases/download/v2.0.2/aid-aarch64-linux-android -o "$PREFIX/bin/aid"
+curl -fL https://github.com/tab-gl/aid-cli/releases/download/v2.1.0-rc.1/aid-aarch64-linux-android -o "$PREFIX/bin/aid"
 chmod 755 "$PREFIX/bin/aid"
 aid --version
 ```
@@ -99,29 +113,31 @@ export PATH="$HOME/.local/bin:$PATH"
 aid --version
 ```
 
-Requires a stable Rust toolchain (1.75 or newer). No Node.js is needed at build or
+Requires a stable Rust toolchain (1.88 or newer). No Node.js is needed at build or
 run time.
 
 ### Supported platforms
 
 | Platform / target | Build and CI status |
 | --- | --- |
-| `x86_64-unknown-linux-gnu` | Built, executed and smoke-tested natively |
-| `aarch64-unknown-linux-gnu` | Built and smoke-tested natively on ARM64 Linux |
-| `x86_64-pc-windows-msvc` | Built and smoke-tested natively on Windows |
-| `aarch64-apple-darwin` | Built and smoke-tested natively on Apple Silicon |
-| `x86_64-apple-darwin` | Built and smoke-tested natively on Intel macOS |
-| `aarch64-linux-android` | Cross-compiled with Android NDK; device testing pending |
-| `armv7-linux-androideabi` | Cross-compiled with Android NDK; device testing pending |
-| `x86_64-linux-android` | Cross-compiled with Android NDK; emulator testing pending |
+| `x86_64-unknown-linux-gnu` | Built, full test suite, and smoke-tested natively |
+| `aarch64-unknown-linux-gnu` | Built, core test suite, and smoke-tested natively on ARM64 Linux |
+| `armv7-unknown-linux-gnueabihf` | Cross-compiled; ELF-checked in CI |
+| `x86_64-pc-windows-msvc` | Built, full test suite, and smoke-tested natively on Windows |
+| `aarch64-pc-windows-msvc` | Built, core test suite, and smoke-tested natively on Windows ARM64 |
+| `aarch64-apple-darwin` | Built, full test suite, and smoke-tested natively on Apple Silicon |
+| `x86_64-apple-darwin` | Built, full test suite, and smoke-tested natively on Intel macOS |
+| `aarch64-linux-android` | Cross-compiled with Android NDK; ELF-checked in CI (device testing pending) |
+| `armv7-linux-androideabi` | Cross-compiled with Android NDK; ELF-checked in CI (device testing pending) |
+| `x86_64-linux-android` | Cross-compiled with Android NDK; ELF-checked in CI (emulator testing pending) |
 
 A green native CI smoke test means the binary compiled and executed
 (`--version`, `--help`, `logout`) on that platform. Android binaries are
 cross-compiled and inspected as ELF files in CI, but are not executed on a
 physical Android device by GitHub Actions. OAuth browser hand-off, file permissions
-and device-specific behavior must be verified on-device. The Windows-specific
-code paths (`APPDATA`, `explorer.exe`, `tasklist` liveness probe, `.cmd`
-package managers) are implemented but only covered by compilation and CI smoke tests.
+and device-specific behavior must be verified on-device. The Windows builds run
+native unit and integration tests (including `LockFileEx`, `APPDATA`, and process
+timeout handling) and smoke tests in CI.
 
 ## Quick start
 
@@ -137,7 +153,7 @@ aid sync --dry-run # preview metadata changes for this folder
 
 ## Command reference
 
-Full details: [`docs/COMMANDS.md`](docs/COMMANDS.md).
+Full details: [`docs/COMMANDS.md`](https://github.com/tab-gl/aid-cli/blob/master/rust/docs/COMMANDS.md).
 
 ```text
 aid setup [--interactive] [--name <name>] [--redirect <uri>] [--scope <s>...] [--force] [--recover]
@@ -145,6 +161,12 @@ aid login
 aid logout
 aid whoami [--json]
 aid test-auth [--json]
+aid doctor [--verbose] [--json] [--offline] [--fix] [--check <category>]
+aid sdk <status|install|upgrade|repair> [options]
+aid config <show|validate|path> [--json]
+aid cache <status|clean> [options]
+aid upgrade [--check] [--version <x.y.z>] [--yes] [--offline] [--json]
+aid completions <bash|zsh|fish|powershell>
 aid apps list [--search <text>] [--limit <n>] [--json]
 aid apps create --name <name> [--description <text>]
 aid apps get <id> [--json]
@@ -156,7 +178,7 @@ aid clients get <client_id> [--json]
 aid clients delete <client_id>
 aid clients rotate-secret <client_id>
 aid link <app_id> [--client <client_id>] [--force]
-aid sync [<app_id>] [--dry-run]
+aid sync [<app_id>] [--dry-run] [--json]
 aid version
 aid help
 ```
@@ -171,7 +193,7 @@ at the first failure.
 OIDC Authorization Code flow with PKCE (S256), a loopback redirect on
 `http://127.0.0.1:7357/callback`, state validation and single-use callbacks.
 Tokens are stored in the same place and format as v1, so an existing v1 session
-keeps working. See [`docs/AUTHENTICATION.md`](docs/AUTHENTICATION.md).
+keeps working. See [`docs/AUTHENTICATION.md`](https://github.com/tab-gl/aid-cli/blob/master/rust/docs/AUTHENTICATION.md).
 
 ## Configuration
 
@@ -180,13 +202,22 @@ Environment variables (`AIDC_ISSUER`, `AIDC_CLIENT_ID`, `AIDC_PORT`,
 `AIDC_REQUEST_TIMEOUT_MS`, `BROWSER`, `NO_COLOR`) behave exactly as in v1.
 v2 additionally honours `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` (v1 does not) and
 accepts `AIDC_SDK_RELEASE_BASE` to install the Android SDK from a mirror.
-See [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md).
+See [`docs/CONFIGURATION.md`](https://github.com/tab-gl/aid-cli/blob/master/rust/docs/CONFIGURATION.md).
+
+### Update notices
+
+When a newer release exists, `aid` prints one line to stderr after a successful
+command. It checks GitHub at most once every 24 hours and caches the result in
+`aidc/update-check.json` in the configuration directory. Nothing is downloaded or
+installed. The check is skipped when stderr is not a terminal, with `--json`,
+when `CI` is set, or when `AIDC_NO_UPDATE_CHECK` is set. See
+[CONFIGURATION](https://github.com/tab-gl/aid-cli/blob/master/rust/docs/CONFIGURATION.md).
 
 ## Migrating from v1
 
 v1 is discontinued and its npm package `ace-id` was unpublished. v2 reads and writes
 the same `tokens.json` and `.aid.json`, so existing sessions keep working. See
-[`docs/MIGRATION.md`](docs/MIGRATION.md).
+[`docs/MIGRATION.md`](https://github.com/tab-gl/aid-cli/blob/master/rust/docs/MIGRATION.md).
 
 ## Verified behaviour
 
@@ -199,8 +230,8 @@ live SDK download and `npm install`, and a fresh install/uninstall run.
 
 Every v1 command, flag, alias, file format and message is ported. The
 line-by-line matrix — with the test that covers each row — is in
-[`PARITY.md`](PARITY.md). The v1 audit (including the bugs found and deliberately
-not reproduced) is in [`AUDIT.md`](AUDIT.md).
+[`PARITY.md`](https://github.com/tab-gl/aid-cli/blob/master/rust/PARITY.md). The v1 audit (including the bugs found and deliberately
+not reproduced) is in [`AUDIT.md`](https://github.com/tab-gl/aid-cli/blob/master/rust/AUDIT.md).
 
 ## Development
 
@@ -212,22 +243,22 @@ cargo test
 cargo build --release
 ```
 
-See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for the module layout, test
+See [`docs/DEVELOPMENT.md`](https://github.com/tab-gl/aid-cli/blob/master/rust/docs/DEVELOPMENT.md) for the module layout, test
 strategy and contribution rules.
 
 ## Security
 
-Security notes and the threat model: [`docs/SECURITY.md`](docs/SECURITY.md).
+Security notes and the threat model: [`docs/SECURITY.md`](https://github.com/tab-gl/aid-cli/blob/master/rust/docs/SECURITY.md).
 Please report vulnerabilities privately rather than in a public issue.
 
 ## Troubleshooting
 
-[`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md).
+[`docs/TROUBLESHOOTING.md`](https://github.com/tab-gl/aid-cli/blob/master/rust/docs/TROUBLESHOOTING.md).
 
 ## Changelog
 
-[`CHANGELOG.md`](CHANGELOG.md).
+[`CHANGELOG.md`](https://github.com/tab-gl/aid-cli/blob/master/CHANGELOG.md).
 
 ## License
 
-MIT — see [`../LICENSE`](../LICENSE).
+MIT — see [`LICENSE`](https://github.com/tab-gl/aid-cli/blob/master/LICENSE).

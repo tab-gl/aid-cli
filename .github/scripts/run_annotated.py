@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""Run a command, echo output to stdout, and emit GitHub Actions annotations on failure."""
+"""Run a command, echo output to stdout, and emit GitHub Actions annotations on failure.
+
+Output is captured to a temporary file rather than a pipe so long-lived helper
+processes on Windows (such as mspdbsrv.exe) cannot block completion by keeping
+an inherited stdout pipe handle open after the command exits.
+"""
 
 import os
 import re
 import subprocess
 import sys
+import tempfile
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def escape(text: str) -> str:
-    return (
-        text.replace("%", "%25")
-        .replace("\r", "%0D")
-        .replace("\n", "%0A")
-    )
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
 def emit(level: str, title: str, text: str) -> None:
@@ -26,7 +28,6 @@ def emit(level: str, title: str, text: str) -> None:
     max_chunks = 8
     chunks = [clean[i : i + chunk_size] for i in range(0, len(clean), chunk_size)]
     if len(chunks) > max_chunks:
-        # Keep the head and tail when output is very large.
         chunks = chunks[:4] + [f"... ({len(chunks) - 7} chunks omitted) ..."] + chunks[-3:]
     for idx, chunk in enumerate(chunks, 1):
         suffix = f" ({idx}/{len(chunks)})" if len(chunks) > 1 else ""
@@ -35,35 +36,66 @@ def emit(level: str, title: str, text: str) -> None:
 
 def main() -> int:
     if len(sys.argv) < 3 or "--" not in sys.argv:
-        print("usage: run_annotated.py <title> [--notice-on-ok] -- <cmd...>", file=sys.stderr)
+        print(
+            "usage: run_annotated.py <title> [--notice-on-ok] [--timeout=SECS] -- <cmd...>",
+            file=sys.stderr,
+        )
         return 2
     title = sys.argv[1]
     sep = sys.argv.index("--")
-    flags = set(sys.argv[2:sep])
+    raw_flags = sys.argv[2:sep]
     cmd = sys.argv[sep + 1 :]
-    notice_on_ok = "--notice-on-ok" in flags
+    notice_on_ok = "--notice-on-ok" in raw_flags
+    timeout = None
+    for flag in raw_flags:
+        if flag.startswith("--timeout="):
+            timeout = int(flag.split("=", 1)[1])
 
     env = dict(os.environ)
     env["CARGO_TERM_COLOR"] = "never"
-    proc = subprocess.run(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
-        env=env,
-    )
-    if proc.stdout:
-        sys.stdout.write(proc.stdout)
-        if not proc.stdout.endswith("\n"):
+
+    fd, log_path = tempfile.mkstemp(prefix="aid-ci-", suffix=".log")
+    timed_out = False
+    returncode = 1
+    try:
+        with os.fdopen(fd, "wb") as log_file:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                env=env,
+            )
+            try:
+                returncode = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                proc.kill()
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    pass
+                returncode = 124
+        with open(log_path, "r", encoding="utf-8", errors="replace") as reader:
+            output = reader.read()
+    finally:
+        try:
+            os.remove(log_path)
+        except OSError:
+            pass
+
+    if output:
+        sys.stdout.write(output)
+        if not output.endswith("\n"):
             sys.stdout.write("\n")
         sys.stdout.flush()
 
-    if proc.returncode != 0:
-        emit("error", f"{title} (exit {proc.returncode})", proc.stdout or "(no output)")
+    if timed_out:
+        emit("error", f"{title} (timed out after {timeout}s)", output or "(no output)")
+    elif returncode != 0:
+        emit("error", f"{title} (exit {returncode})", output or "(no output)")
     elif notice_on_ok:
-        emit("notice", title, proc.stdout)
-    return proc.returncode
+        emit("notice", title, output)
+    return returncode
 
 
 if __name__ == "__main__":

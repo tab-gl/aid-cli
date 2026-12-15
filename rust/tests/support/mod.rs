@@ -414,8 +414,19 @@ pub fn command(project_dir: &Path, config_home: &Path, extra_env: &[(&str, &str)
         .env("AIDC_REQUEST_TIMEOUT_MS", "")
         .env("AIDC_REFRESH_LEEWAY_MS", "")
         .env("AIDC_CALLBACK_TIMEOUT_MS", "")
-        .env("BROWSER", "true")
-        .env_remove("APPDATA");
+        .env("BROWSER", "true");
+    #[cfg(windows)]
+    {
+        command
+            .env("APPDATA", config_home)
+            .env("USERPROFILE", project_dir)
+            .env_remove("HOMEDRIVE")
+            .env_remove("HOMEPATH");
+    }
+    #[cfg(not(windows))]
+    {
+        command.env_remove("APPDATA");
+    }
     for (key, value) in extra_env {
         command.env(key, value);
     }

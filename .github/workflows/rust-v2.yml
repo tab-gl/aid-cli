@@ -171,6 +171,7 @@ jobs:
   build:
     name: build + run ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: rust
@@ -228,11 +229,13 @@ jobs:
           set -euo pipefail
           PY="$(command -v python3 >/dev/null 2>&1 && echo python3 || echo python)"
           if [ "${{ matrix.test_suite }}" = "full" ]; then
-            "$PY" ../.github/scripts/run_annotated.py "test ${{ matrix.target }}" -- cargo test --all-features --locked -- --test-threads=2
+            "$PY" ../.github/scripts/run_annotated.py "test ${{ matrix.target }}" --timeout=360 -- cargo test --all-features --locked -- --test-threads=2
           else
-            "$PY" ../.github/scripts/run_annotated.py "test ${{ matrix.target }} (token)" -- cargo test --all-features --locked token::tests
-            "$PY" ../.github/scripts/run_annotated.py "test ${{ matrix.target }} (storage)" -- cargo test --all-features --locked storage::tests
-            "$PY" ../.github/scripts/run_annotated.py "test ${{ matrix.target }} (cli_surface)" -- cargo test --all-features --locked --test cli_surface
+            "$PY" ../.github/scripts/run_annotated.py "test ${{ matrix.target }} (lib)" --timeout=240 -- cargo test --all-features --locked --lib
+            "$PY" ../.github/scripts/run_annotated.py "test ${{ matrix.target }} (cli_surface)" --timeout=180 -- cargo test --all-features --locked --test cli_surface
+            "$PY" ../.github/scripts/run_annotated.py "test ${{ matrix.target }} (doctor)" --timeout=180 -- cargo test --all-features --locked --test doctor
+            "$PY" ../.github/scripts/run_annotated.py "test ${{ matrix.target }} (new_commands)" --timeout=180 -- cargo test --all-features --locked --test new_commands
+            "$PY" ../.github/scripts/run_annotated.py "test ${{ matrix.target }} (sdk_commands)" --timeout=180 -- cargo test --all-features --locked --test sdk_commands
           fi
 
       - name: Smoke test binary (native)

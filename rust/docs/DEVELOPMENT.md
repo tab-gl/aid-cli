@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Stable Rust (1.75+). No Node.js is needed for the Rust crate.
+- Stable Rust (1.88+). No Node.js is needed for the Rust crate.
 - `rustfmt` and `clippy` components.
 
 ## Layout
@@ -23,8 +23,9 @@ rust/
     auth/            # pkce, oauth (authorize/exchange/callback/browser), token, refresh
     api/             # client, url resolution, error rendering
     config/          # env config, platform paths, atomic storage, project files
+    doctor/          # modular 9-category diagnostics, reports, and safe repairs
     project/         # project detection
-    sdk/             # install + integrity verification
+    sdk/             # semver compatibility, install, and integrity verification
     terminal/        # colours, layout blocks, prompts, spinner
   tests/
     support/mod.rs   # mock HTTP server, isolated env, CLI runner

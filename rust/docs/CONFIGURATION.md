@@ -14,15 +14,16 @@ Identical names, defaults and validation as v1.
 | `AIDC_REFRESH_LEEWAY_MS` | `60000` | Positive integer. |
 | `AIDC_REQUEST_TIMEOUT_MS` | `15000` | Positive integer; applies to API calls, token endpoints and SDK downloads, including body reads. |
 | `BROWSER` | unset | Command used to open the authorize URL. |
-| `NO_COLOR` | unset | Any value disables colour. |
-| `TERM=dumb` | — | Disables colour. |
+| `NO_COLOR` | unset | Any non-empty value disables colour and spinner animation. |
+| `TERM=dumb` | — | Disables colour and spinner animation. |
 | `XDG_CONFIG_HOME` | `~/.config` | Base for `aidc/tokens.json` (POSIX). |
 | `APPDATA` | `%USERPROFILE%` | Base for `aidc\tokens.json` (Windows). |
-| `HTTPS_PROXY` / `HTTP_PROXY` | unset | **v2 only.** Proxy for API, token and SDK requests. `https_proxy`/`http_proxy` are also read. Loopback targets are never proxied. Proxy authentication is **not** supported: a proxy that answers 407 fails the request. |
-| `NO_PROXY` | unset | **v2 only.** Comma-separated hosts (or `*`) that bypass the proxy. |
-| `AIDC_NO_UPDATE_CHECK` | unset | Set to any value to disable the update notice. The check is also skipped when `CI` is set, and never runs when stderr is not a terminal or with `--json`. |
-| `AIDC_UPDATE_URL` | `https://api.github.com/repos/tab-gl/aid-cli/releases/latest` | Release metadata endpoint for the update notice. Must be HTTPS or loopback. |
-| `AIDC_SDK_RELEASE_BASE` | `https://api.github.com/repos/aceyash-dev/ace-id-sdk` | **v2 only.** Base URL for the Android SDK release metadata (mirrors / air-gapped installs). Must be HTTPS or loopback. The pinned SHA-256 is still enforced. |
+| `HTTPS_PROXY` / `HTTP_PROXY` | unset | **v2 only.** Proxy for API, token and SDK requests. `https_proxy`/`http_proxy` are also read (empty uppercase values are ignored). Loopback targets are never proxied. Proxy credentials are sent via `Proxy-Authorization` on plain-HTTP requests (not on HTTPS `CONNECT` tunnels). |
+| `NO_PROXY` | unset | **v2 only.** Comma-separated hosts, `host:port`, CIDR blocks, IP addresses, or `*` that bypass the proxy. |
+| `AIDC_NO_UPDATE_CHECK` | unset | Set to any value to disable the update notice. The check is also skipped when `CI` is set, on `doctor`/`completions`/`upgrade`/`cache`, when stderr is not a terminal, or with `--json`/`--offline`/`--help`. |
+| `AIDC_UPDATE_URL` | `https://api.github.com/repos/tab-gl/aid-cli/releases/latest` | Release metadata endpoint for update notices and `aid upgrade`. Must be HTTPS or `http://127.0.0.1` without credentials. |
+| `AIDC_SDK_RELEASE_BASE` | `https://api.github.com/repos/tab-gl/aid-sdk` | **v2 only.** Base URL for the Android SDK release metadata (mirrors / air-gapped installs). Must be HTTPS or `http://127.0.0.1` without credentials. The pinned SHA-256 is still enforced. |
+| `AIDC_SDK_INSTALL_TIMEOUT_MS` | `300000` (5 min) | Positive integer timeout for JavaScript package-manager SDK commands. |
 
 Validation errors are reported before any network activity, e.g.:
 
@@ -97,7 +98,7 @@ journal.
 | --- | --- | --- |
 | Next.js, Vite, React | `build` | Skips the install when `ace-id-sdk` is already declared in `package.json`; otherwise runs `npm install` / `pnpm add` / `yarn add` / `bun add ace-id-sdk`. |
 | Vanilla JavaScript | `manual` | Reports `not applicable`; the SDK is wired by hand. |
-| Android (Kotlin/Java) | `android` | Downloads `library-release.aar` from the pinned `aceyash-dev/ace-id-sdk` release `1.1`, checks the release digest and the SHA-256 of the bytes, and writes `libs/library-release.aar` (mode 0644). |
+| Android (Kotlin/Java) | `android` | Downloads `library-release.aar` from the pinned `tab-gl/aid-sdk` release `1.1`, checks the release digest and the SHA-256 of the bytes, and writes `libs/library-release.aar` (mode 0644). |
 
 A failed SDK step is reported (`SDK setup skipped: …` / `SDK status: install failed`)
 and does not abort the rest of setup, matching v1.
