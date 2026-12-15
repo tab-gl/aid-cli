@@ -18,12 +18,24 @@ pub fn version() -> &'static str {
 ///
 /// Returns the process exit code: 0 on success, 1 on the first error.
 pub fn run(argv: &[String]) -> i32 {
-    let mut skip_update_notice = argv.iter().any(|arg| arg == "--offline");
+    let mut skip_update_notice = argv
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--offline" | "--json" | "--help" | "-h"));
     for chain in split_command_chain(argv) {
         if let Some(first) = chain.first() {
             if matches!(
                 first.as_str(),
-                "doctor" | "help" | "h" | "--help" | "-h" | "version" | "-v" | "--version"
+                "doctor"
+                    | "completions"
+                    | "upgrade"
+                    | "cache"
+                    | "help"
+                    | "h"
+                    | "--help"
+                    | "-h"
+                    | "version"
+                    | "-v"
+                    | "--version"
             ) {
                 skip_update_notice = true;
             }

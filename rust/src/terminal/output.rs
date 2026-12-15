@@ -24,20 +24,23 @@ const STRONG: &str = "\x1b[38;2;250;250;250m\x1b[1m";
 const SUCCESS: &str = "\x1b[38;2;115;190;145m";
 const ERROR: &str = "\x1b[38;2;225;90;90m";
 
+pub(crate) fn env_disables_color() -> bool {
+    if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+        return true;
+    }
+    std::env::var("TERM")
+        .map(|term| term == "dumb")
+        .unwrap_or(false)
+}
+
 fn colors_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        if std::env::var_os("NO_COLOR").is_some() {
-            return false;
-        }
-        if std::env::var("TERM")
-            .map(|term| term == "dumb")
-            .unwrap_or(false)
-        {
-            return false;
-        }
-        std::io::stdout().is_terminal()
-    })
+    *ENABLED.get_or_init(|| !env_disables_color() && std::io::stdout().is_terminal())
+}
+
+fn stderr_colors_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| !env_disables_color() && std::io::stderr().is_terminal())
 }
 
 fn paint_with(enabled: bool, prefix: &str, value: &str) -> String {
@@ -50,6 +53,10 @@ fn paint_with(enabled: bool, prefix: &str, value: &str) -> String {
 
 fn paint(prefix: &str, value: &str) -> String {
     paint_with(colors_enabled(), prefix, value)
+}
+
+fn paint_stderr(prefix: &str, value: &str) -> String {
+    paint_with(stderr_colors_enabled(), prefix, value)
 }
 
 /// Structural emphasis: the near-white end of the ramp.
@@ -250,12 +257,14 @@ pub fn success(message: &str) {
 }
 
 pub fn failure(message: &str) {
-    eprintln!("\n{} {}\n", red("✗"), message);
+    let safe = crate::util::sanitize_terminal_text(message, true);
+    eprintln!("\n{} {}\n", paint_stderr(ERROR, "✗"), safe);
 }
 
 /// Warnings stay monochrome: a bold mark, not a third accent colour.
 pub fn warn(message: &str) {
-    eprintln!("{} {}", bold("!"), text(message));
+    let safe = crate::util::sanitize_terminal_text(message, true);
+    eprintln!("{} {}", paint_stderr(STRONG, "!"), paint_stderr(FOREGROUND, &safe));
 }
 
 pub fn info(message: &str) {
@@ -274,9 +283,13 @@ pub fn heading(text: &str) {
 /* ── Key / value block ──────────────────── */
 
 pub fn fields(rows: &[(&str, Option<String>)]) {
-    let visible: Vec<(&str, &str)> = rows
+    let visible: Vec<(&str, String)> = rows
         .iter()
-        .filter_map(|(label, value)| value.as_deref().map(|value| (*label, value)))
+        .filter_map(|(label, value)| {
+            value
+                .as_deref()
+                .map(|value| (*label, crate::util::sanitize_terminal_text(value, true)))
+        })
         .collect();
     if visible.is_empty() {
         return;
@@ -292,7 +305,8 @@ pub fn fields(rows: &[(&str, Option<String>)]) {
     let value_width = 1.max(width.saturating_sub(label_width + 6));
 
     println!();
-    for (label, value) in visible {
+    for (label, value) in &visible {
+        let value = value.as_str();
         let label_size = visible_len(label);
         if label_size > label_width {
             for line in wrap_text(label, label_width) {
@@ -422,6 +436,16 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) {
         println!("\n{}\n", faint("(empty)"));
         return;
     }
+
+    let sanitized_rows: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| crate::util::sanitize_terminal_text(cell, true))
+                .collect()
+        })
+        .collect();
+    let rows = &sanitized_rows;
 
     let natural: Vec<usize> = headers
         .iter()

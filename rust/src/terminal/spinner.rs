@@ -22,7 +22,8 @@ pub struct Spinner {
 
 impl Spinner {
     pub fn start(message: &str) -> Self {
-        let enabled = std::io::stdout().is_terminal();
+        let enabled = !crate::terminal::output::env_disables_color()
+            && std::io::stderr().is_terminal();
         let message = Arc::new(Mutex::new(message.to_string()));
         let stop = Arc::new(AtomicBool::new(false));
 
@@ -36,9 +37,9 @@ impl Spinner {
                         .lock()
                         .map(|value| value.clone())
                         .unwrap_or_default();
-                    let mut stdout = std::io::stdout();
-                    let _ = write!(stdout, "\r  {} {}", FRAMES[index % FRAMES.len()], current);
-                    let _ = stdout.flush();
+                    let mut stderr = std::io::stderr();
+                    let _ = write!(stderr, "\r  {} {}", FRAMES[index % FRAMES.len()], current);
+                    let _ = stderr.flush();
                     index += 1;
                     std::thread::sleep(INTERVAL);
                 }
@@ -78,9 +79,9 @@ impl Spinner {
             let _ = handle.join();
         }
         if self.enabled {
-            let mut stdout = std::io::stdout();
-            let _ = write!(stdout, "\r\x1b[2K");
-            let _ = stdout.flush();
+            let mut stderr = std::io::stderr();
+            let _ = write!(stderr, "\r\x1b[2K");
+            let _ = stderr.flush();
         }
     }
 }

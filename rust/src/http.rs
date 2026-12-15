@@ -7,7 +7,10 @@
 
 use std::io::Read;
 use std::net::IpAddr;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+const MAX_POOLED_AGENTS: usize = 8;
 
 /// Default User-Agent header sent on unauthenticated GitHub/release requests.
 pub const USER_AGENT: &str = concat!("aid-cli/", env!("CARGO_PKG_VERSION"));
@@ -195,15 +198,9 @@ impl<'a> Request<'a> {
         body: Option<&(String, Vec<u8>)>,
         timeout: Duration,
     ) -> Result<(RawResponse, Option<String>), HttpError> {
-        let mut builder = ureq::AgentBuilder::new().timeout(timeout).redirects(0);
-        // v1 ignored proxy environment variables (undici does not read them);
-        // v2 honours them so the CLI works behind a corporate proxy.
-        if let Some(proxy) = resolve_proxy(url)? {
-            builder = builder.proxy(proxy);
-        }
-        let agent = builder.build();
+        let agent = pooled_agent(url)?;
 
-        let mut request = agent.request(method, url);
+        let mut request = agent.request(method, url).timeout(timeout);
         if let Some(authorization) = proxy_authorization(url) {
             request = request.set("proxy-authorization", &authorization);
         }
@@ -385,6 +382,36 @@ fn is_sensitive(name: &str) -> bool {
         .any(|sensitive| name.eq_ignore_ascii_case(sensitive))
 }
 
+/// Return a cached `ureq::Agent` keyed by the effective proxy URL so repeated
+/// requests reuse the TLS configuration and keep-alive connection pool.
+fn pooled_agent(url: &str) -> Result<ureq::Agent, HttpError> {
+    static POOL: OnceLock<Mutex<Vec<(Option<String>, ureq::Agent)>>> = OnceLock::new();
+    let key = proxy_setting(url);
+
+    let pool = POOL.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(guard) = pool.lock() {
+        if let Some((_, agent)) = guard.iter().find(|(cached, _)| *cached == key) {
+            return Ok(agent.clone());
+        }
+    }
+
+    let mut builder = ureq::AgentBuilder::new().redirects(0);
+    if let Some(proxy) = resolve_proxy(url)? {
+        builder = builder.proxy(proxy);
+    }
+    let agent = builder.build();
+
+    if let Ok(mut guard) = pool.lock() {
+        if !guard.iter().any(|(cached, _)| *cached == key) {
+            if guard.len() >= MAX_POOLED_AGENTS {
+                guard.remove(0);
+            }
+            guard.push((key, agent.clone()));
+        }
+    }
+    Ok(agent)
+}
+
 /// Build a proxy from `HTTPS_PROXY` / `HTTP_PROXY` (and their lowercase forms).
 ///
 /// Loopback targets and hosts listed in `NO_PROXY` bypass the proxy, so a local
@@ -423,11 +450,12 @@ fn proxy_setting(url: &str) -> Option<String> {
     } else {
         ["HTTP_PROXY", "http_proxy"]
     };
-    candidates
-        .iter()
-        .find_map(|name| std::env::var(name).ok())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    candidates.iter().find_map(|name| {
+        std::env::var(name)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    })
 }
 
 /// `Proxy-Authorization` for a plain-HTTP request sent through a proxy.
