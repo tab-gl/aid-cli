@@ -191,8 +191,8 @@ fn sdk_rename_to_ace_id_and_version_pinning() {
 
     // Android project rejects unverified versions.
     let android = Env::new("sdk-android-pin");
-    android.write("settings.gradle.kts", "rootProject.name = \"demo\"");
-    android.write("app/build.gradle.kts", "plugins {}");
+    android.write("app/src/main/AndroidManifest.xml", "<manifest/>");
+    android.write("app/src/main/java/Main.kt", "fun main() {}");
     assert!(!android.run(&["sdk", "pin", "9.9"], &[]).status.success());
     assert!(!android
         .run(&["sdk", "install", "9.9"], &[])
