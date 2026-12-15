@@ -19,6 +19,37 @@ def escape(text: str) -> str:
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
+def _write_stdout(text: str) -> None:
+    # Always emit UTF-8 regardless of the Windows console codepage (e.g. cp1252).
+    if hasattr(sys.stdout, "buffer"):
+        sys.stdout.buffer.write(text.encode("utf-8", errors="replace"))
+        sys.stdout.buffer.flush()
+    else:
+        sys.stdout.write(text.encode("ascii", errors="replace").decode("ascii"))
+        sys.stdout.flush()
+
+
+def _prioritize_failures(clean: str, max_bytes: int) -> str:
+    if len(clean) <= max_bytes:
+        return clean
+    lines = clean.splitlines()
+    # Keep Cargo compiler errors and `failures:` / `FAILED` sections visible even in long runs.
+    selected: list[str] = []
+    in_failures = False
+    for line in lines:
+        if line.startswith("failures:") or line.startswith("error[") or line.startswith("error:"):
+            in_failures = True
+        elif in_failures and line.startswith("test result:"):
+            selected.append(line)
+            in_failures = False
+            continue
+        if in_failures or "FAILED" in line or "panicked at" in line or "has been running for over" in line:
+            selected.append(line)
+    if selected:
+        return "\n".join(selected)
+    return clean
+
+
 def emit(level: str, title: str, text: str) -> None:
     clean = ANSI_RE.sub("", text).strip()
     if not clean:
@@ -26,12 +57,14 @@ def emit(level: str, title: str, text: str) -> None:
     # Keep annotations within GitHub's per-step cap (10 per level) and readable size.
     chunk_size = 3200
     max_chunks = 8
+    if level == "error":
+        clean = _prioritize_failures(clean, chunk_size * max_chunks)
     chunks = [clean[i : i + chunk_size] for i in range(0, len(clean), chunk_size)]
     if len(chunks) > max_chunks:
         chunks = chunks[:4] + [f"... ({len(chunks) - 7} chunks omitted) ..."] + chunks[-3:]
     for idx, chunk in enumerate(chunks, 1):
         suffix = f" ({idx}/{len(chunks)})" if len(chunks) > 1 else ""
-        print(f"::{level} title={title}{suffix}::{escape(chunk)}", flush=True)
+        _write_stdout(f"::{level} title={title}{suffix}::{escape(chunk)}\n")
 
 
 def main() -> int:
@@ -83,18 +116,15 @@ def main() -> int:
         except OSError:
             pass
 
-    if output:
-        sys.stdout.write(output)
-        if not output.endswith("\n"):
-            sys.stdout.write("\n")
-        sys.stdout.flush()
-
     if timed_out:
         emit("error", f"{title} (timed out after {timeout}s)", output or "(no output)")
     elif returncode != 0:
         emit("error", f"{title} (exit {returncode})", output or "(no output)")
     elif notice_on_ok:
         emit("notice", title, output)
+
+    if output:
+        _write_stdout(output if output.endswith("\n") else output + "\n")
     return returncode
 
 

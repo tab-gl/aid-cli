@@ -63,7 +63,7 @@ chmod 0755 "$npm_dir/bin/aid.js"
   LC_ALL=C ls -1 aid-* | xargs sha256sum > SHA256SUMS
   sha256sum -c SHA256SUMS
   echo "=== Release asset sizes ==="
-  ls -lh aid-* SHA256SUMS
+  stat -c '%s %n' aid-* SHA256SUMS
 )
 
 crate_name="$(grep -m1 '^name' rust/Cargo.toml | cut -d'"' -f2)"
