@@ -7,7 +7,10 @@
 
 use std::io::Read;
 use std::net::IpAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Default User-Agent header sent on unauthenticated GitHub/release requests.
+pub const USER_AGENT: &str = concat!("aid-cli/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug)]
 pub struct RawResponse {
@@ -65,6 +68,12 @@ impl<'a> Request<'a> {
         self
     }
 
+    /// Override the maximum response body size in bytes.
+    pub fn body_limit(mut self, limit: usize) -> Self {
+        self.body_limit = limit;
+        self
+    }
+
     pub fn header(mut self, name: &str, value: impl Into<String>) -> Self {
         self.headers.push((name.to_string(), value.into()));
         self
@@ -100,6 +109,7 @@ impl<'a> Request<'a> {
             .body
             .as_ref()
             .map(|(ct, bytes)| ((*ct).to_string(), bytes.clone()));
+        let deadline = Instant::now() + self.timeout;
         let mut hops = 0u32;
         if body.is_none() {
             // A request without a body must not announce one.
@@ -107,7 +117,12 @@ impl<'a> Request<'a> {
         }
 
         loop {
-            let (response, location) = self.send_once(&url, &method, &headers, body.as_ref())?;
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|duration| !duration.is_zero())
+                .ok_or(HttpError::Timeout)?;
+            let (response, location) =
+                self.send_once(&url, &method, &headers, body.as_ref(), remaining)?;
 
             if !is_followable_redirect(response.status) {
                 return Ok(response);
@@ -165,8 +180,9 @@ impl<'a> Request<'a> {
         method: &str,
         headers: &[(String, String)],
         body: Option<&(String, Vec<u8>)>,
+        timeout: Duration,
     ) -> Result<(RawResponse, Option<String>), HttpError> {
-        let mut builder = ureq::AgentBuilder::new().timeout(self.timeout).redirects(0);
+        let mut builder = ureq::AgentBuilder::new().timeout(timeout).redirects(0);
         // v1 ignored proxy environment variables (undici does not read them);
         // v2 honours them so the CLI works behind a corporate proxy.
         if let Some(proxy) = resolve_proxy(url)? {
@@ -426,34 +442,19 @@ fn proxy_authorization(url: &str) -> Option<String> {
 
 /// Standard base64 with padding (RFC 4648).
 fn base64_encode(input: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = chunk.get(1).copied().unwrap_or(0);
-        let b2 = chunk.get(2).copied().unwrap_or(0);
-        let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
-        out.push(ALPHABET[(n >> 18) as usize & 63] as char);
-        out.push(ALPHABET[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
+    crate::util::base64_encode(input)
 }
 
 /// True when `NO_PROXY` / `no_proxy` lists this host and port.
 fn no_proxy_matches(host: &str, port: u16) -> bool {
     let Some(list) = std::env::var("NO_PROXY")
         .ok()
-        .or_else(|| std::env::var("no_proxy").ok())
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("no_proxy")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
     else {
         return false;
     };
@@ -575,6 +576,15 @@ fn is_timeout(message: &str) -> bool {
     message.contains("timed out") || message.contains("timeout")
 }
 
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Percent-decode a URL component (`+` is treated as a space).
 pub fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
@@ -587,16 +597,14 @@ pub fn percent_decode(value: &str) -> String {
                 index += 1;
             }
             b'%' if index + 2 < bytes.len() => {
-                let hex = &value[index + 1..index + 3];
-                match u8::from_str_radix(hex, 16) {
-                    Ok(byte) => {
-                        out.push(byte);
-                        index += 3;
-                    }
-                    Err(_) => {
-                        out.push(b'%');
-                        index += 1;
-                    }
+                if let (Some(hi), Some(lo)) =
+                    (hex_nibble(bytes[index + 1]), hex_nibble(bytes[index + 2]))
+                {
+                    out.push((hi << 4) | lo);
+                    index += 3;
+                } else {
+                    out.push(b'%');
+                    index += 1;
                 }
             }
             byte => {
@@ -681,6 +689,8 @@ mod tests {
         assert_eq!(percent_decode("%2F%3D"), "/=");
         assert_eq!(percent_decode("plain"), "plain");
         assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%é"), "%é");
+        assert_eq!(percent_decode("%aé"), "%aé");
     }
 
     #[test]

@@ -53,10 +53,28 @@ pub fn parse_version(raw: &str) -> Option<(u64, u64, u64)> {
     Some(version)
 }
 
-/// Whether `latest` is strictly newer than `current`. Unparseable input is never newer.
+/// Parse an `x.y.z` version with an optional leading `v` and optional
+/// `-prerelease` / `+build` suffix. Returns `(major, minor, patch, is_prerelease)`.
+pub fn parse_version_with_prerelease(raw: &str) -> Option<(u64, u64, u64, bool)> {
+    let trimmed = raw.trim();
+    let trimmed = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    let without_build = trimmed.split('+').next()?;
+    let (core, is_pre) = match without_build.split_once('-') {
+        Some((core, pre)) if !pre.is_empty() => (core, true),
+        Some(_) => return None,
+        None => (without_build, false),
+    };
+    let (major, minor, patch) = parse_version(core)?;
+    Some((major, minor, patch, is_pre))
+}
+
+/// Whether stable `latest` is strictly newer than `current` (which may be a
+/// prerelease such as `2.1.0-rc.1`). Pre-release `latest` tags are never newer.
 pub fn is_newer(latest: &str, current: &str) -> bool {
-    match (parse_version(latest), parse_version(current)) {
-        (Some(latest), Some(current)) => latest > current,
+    match (parse_version(latest), parse_version_with_prerelease(current)) {
+        (Some(latest), Some((maj, min, pat, is_pre))) => {
+            latest > (maj, min, pat) || (latest == (maj, min, pat) && is_pre)
+        }
         _ => false,
     }
 }
@@ -115,7 +133,7 @@ fn normalise(tag: &str) -> Option<String> {
 }
 
 fn read_cache(path: &Path) -> Option<Cache> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = storage::read_to_string_checked(path).ok().flatten()?;
     serde_json::from_str(&raw).ok()
 }
 
@@ -132,7 +150,7 @@ fn write_cache(path: &Path, cache: &Cache) -> crate::error::Result<()> {
 pub fn fetch_latest(url: &str) -> Option<String> {
     let response = Request::new("GET", url, FETCH_TIMEOUT)
         .header("accept", "application/vnd.github+json")
-        .header("user-agent", "ace-id-cli")
+        .header("user-agent", crate::http::USER_AGENT)
         .follow_redirects(3)
         .send()
         .ok()?;
@@ -289,6 +307,14 @@ mod tests {
         });
         assert!(result.is_some());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn stable_release_is_newer_than_prerelease_current() {
+        assert!(is_newer("2.1.0", "2.1.0-rc.1"));
+        assert!(is_newer("2.2.0", "2.1.0-rc.1"));
+        assert!(!is_newer("2.0.9", "2.1.0-rc.1"));
+        assert!(!is_newer("2.1.0-rc.2", "2.1.0-rc.1"));
     }
 
     #[test]

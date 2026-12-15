@@ -9,18 +9,22 @@ use crate::error::{AidError, Result};
 
 /// Best-effort home directory lookup.
 pub fn home_dir() -> Option<PathBuf> {
+    home_dir_from(|key| std::env::var_os(key).map(PathBuf::from))
+}
+
+fn home_dir_from(lookup: &impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     if cfg!(windows) {
-        std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
+        lookup("USERPROFILE")
+            .filter(|path| !path.as_os_str().is_empty())
             .or_else(|| {
-                let drive = std::env::var_os("HOMEDRIVE")?;
-                let path = std::env::var_os("HOMEPATH")?;
-                let mut home = PathBuf::from(drive);
+                let drive = lookup("HOMEDRIVE")?;
+                let path = lookup("HOMEPATH")?;
+                let mut home = drive;
                 home.push(path);
                 Some(home)
             })
     } else {
-        std::env::var_os("HOME").map(PathBuf::from)
+        lookup("HOME").filter(|path| !path.as_os_str().is_empty())
     }
 }
 
@@ -31,17 +35,20 @@ pub fn config_dir() -> Result<PathBuf> {
 
 pub fn config_dir_from(lookup: impl Fn(&str) -> Option<PathBuf>) -> Result<PathBuf> {
     if cfg!(windows) {
-        let base = lookup("APPDATA").or_else(home_dir).ok_or_else(|| {
-            AidError::new(
-                "Could not determine the configuration directory: no home directory found.",
-            )
-        })?;
+        let base = lookup("APPDATA")
+            .filter(|path| !path.as_os_str().is_empty())
+            .or_else(|| home_dir_from(&lookup))
+            .ok_or_else(|| {
+                AidError::new(
+                    "Could not determine the configuration directory: no home directory found.",
+                )
+            })?;
         return Ok(base.join("aidc"));
     }
 
     let base = lookup("XDG_CONFIG_HOME")
         .filter(|path| !path.as_os_str().is_empty())
-        .or_else(|| home_dir().map(|home| home.join(".config")))
+        .or_else(|| home_dir_from(&lookup).map(|home| home.join(".config")))
         .ok_or_else(|| {
             AidError::new(
                 "Could not determine the configuration directory: no home directory found.",
@@ -55,7 +62,13 @@ pub fn tokens_file() -> Result<PathBuf> {
     Ok(config_dir()?.join("tokens.json"))
 }
 
-/// Resolve `path` against `root` and reject anything that escapes `root`.
+/// Path of the update-check cache file.
+pub fn update_cache_file() -> Result<PathBuf> {
+    Ok(config_dir()?.join(crate::update::CACHE_FILE))
+}
+
+/// Resolve `path` against `root` and reject anything that escapes `root`,
+/// including via live or dangling symlinks.
 pub fn ensure_within(root: &Path, path: &Path) -> Result<PathBuf> {
     let resolved = if path.is_absolute() {
         path.to_path_buf()
@@ -69,21 +82,38 @@ pub fn ensure_within(root: &Path, path: &Path) -> Result<PathBuf> {
             "Refusing to write outside the project directory.",
         ));
     }
-    // A lexically clean path can still escape through a symlink (for example
-    // `libs -> /elsewhere`). Resolve the deepest existing ancestor and check it.
-    let canonical_root = root
-        .canonicalize()
-        .unwrap_or_else(|_| root_normalized.clone());
-    let mut existing = normalized.as_path();
-    while !existing.exists() {
-        match existing.parent() {
-            Some(parent) => existing = parent,
-            None => break,
-        }
-    }
-    if existing.starts_with(&root_normalized) {
-        if let Ok(resolved) = existing.canonicalize() {
-            if !resolved.starts_with(&canonical_root) {
+
+    // If `root` does not exist yet (e.g. pure unit test paths), only the
+    // lexical containment check can run.
+    let Ok(canonical_root) = root.canonicalize() else {
+        return Ok(normalized);
+    };
+
+    // Walk every relative component using `symlink_metadata` so a dangling
+    // symlink (where `Path::exists()` is false) cannot bypass containment.
+    let relative = normalized
+        .strip_prefix(&root_normalized)
+        .unwrap_or_else(|_| Path::new(""));
+    let mut cursor = root_normalized.clone();
+    for component in relative.components() {
+        cursor.push(component.as_os_str());
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(_meta) => match cursor.canonicalize() {
+                Ok(target) => {
+                    if !target.starts_with(&canonical_root) {
+                        return Err(AidError::new(
+                            "Refusing to write outside the project directory.",
+                        ));
+                    }
+                }
+                Err(_) => {
+                    return Err(AidError::new(
+                        "Refusing to write outside the project directory.",
+                    ));
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => {
                 return Err(AidError::new(
                     "Refusing to write outside the project directory.",
                 ));
@@ -129,6 +159,28 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         assert!(ensure_within(&root, Path::new("src/new/deep/file.txt")).is_ok());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlinks_cannot_pass_ensure_within() {
+        let base = std::env::temp_dir().join(format!("aidc-dangling-{}", std::process::id()));
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(base.join("does-not-exist"), root.join("libs")).unwrap();
+        assert!(ensure_within(&root, Path::new("libs/library-release.aar")).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn config_dir_from_uses_lookup_for_home() {
+        assert!(config_dir_from(|_| None).is_err());
+        let dir = config_dir_from(|key| match key {
+            "HOME" | "USERPROFILE" => Some(PathBuf::from("/custom/home")),
+            _ => None,
+        })
+        .unwrap();
+        assert!(dir.starts_with("/custom/home"));
     }
 
     #[test]

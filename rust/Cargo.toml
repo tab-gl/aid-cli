@@ -6,7 +6,6 @@ rust-version = "1.88"
 description = "Ace Identity Console - Rust CLI for AIDC applications and OAuth clients"
 license = "MIT"
 repository = "https://github.com/tab-gl/aid-cli"
-homepage = "https://github.com/tab-gl/aid-cli"
 readme = "README.md"
 keywords = ["cli", "oauth", "oidc", "ace-id", "auth"]
 categories = ["command-line-utilities", "authentication"]

@@ -42,22 +42,104 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
+fn encode_base64(input: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(alphabet[(triple >> 18) as usize & 0x3f] as char);
+        out.push(alphabet[(triple >> 12) as usize & 0x3f] as char);
+        if chunk.len() > 1 {
+            out.push(alphabet[(triple >> 6) as usize & 0x3f] as char);
+        } else if pad {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(alphabet[triple as usize & 0x3f] as char);
+        } else if pad {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Standard base64 encoding with `=` padding (RFC 4648 §4).
+pub fn base64_encode(input: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    encode_base64(input, ALPHABET, true)
+}
+
 /// Base64url encoding without padding (RFC 4648 §5).
 pub fn base64url(input: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[(triple >> 18) as usize & 0x3f] as char);
-        out.push(ALPHABET[(triple >> 12) as usize & 0x3f] as char);
-        if chunk.len() > 1 {
-            out.push(ALPHABET[(triple >> 6) as usize & 0x3f] as char);
+    encode_base64(input, ALPHABET, false)
+}
+
+/// Percent-encode a string using the RFC 3986 unreserved set.
+pub fn percent_encode_rfc3986(value: &str) -> String {
+    use std::fmt::Write;
+
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => {
+                let _ = write!(out, "%{byte:02X}");
+            }
         }
-        if chunk.len() > 2 {
-            out.push(ALPHABET[triple as usize & 0x3f] as char);
+    }
+    out
+}
+
+/// Strip ANSI escape sequences (CSI/OSC) and control characters from untrusted
+/// text before printing it to a terminal.
+pub fn sanitize_terminal_text(value: &str, preserve_newlines: bool) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let code = ch as u32;
+        if ch == '\n' {
+            out.push(if preserve_newlines { '\n' } else { ' ' });
+        } else if ch == '\r' || ch == '\t' {
+            if !preserve_newlines {
+                out.push(' ');
+            } else if ch == '\t' {
+                out.push(' ');
+            }
+        } else if code < 0x20 || code == 0x7f || (0x80..=0x9f).contains(&code) {
+            continue;
+        } else {
+            out.push(ch);
         }
     }
     out
@@ -253,5 +335,54 @@ mod tests {
     #[test]
     fn hex_encodes_lowercase() {
         assert_eq!(hex(&[0x00, 0x0f, 0xff]), "000fff");
+    }
+
+    #[test]
+    fn sanitize_terminal_text_strips_ansi_and_controls() {
+        let dirty = "ok\x1b[31mred\x1b[0m \x1b]0;title\x07line1\nline2\x07";
+        assert_eq!(sanitize_terminal_text(dirty, false), "okred line1 line2");
+        assert_eq!(sanitize_terminal_text(dirty, true), "okred line1\nline2");
+    }
+
+    #[test]
+    fn redact_url_credentials_hides_userinfo() {
+        assert_eq!(
+            redact_url_credentials("http://user:s3cr3t@proxy.example:8080/").as_deref(),
+            Some("http://[REDACTED]@proxy.example:8080/")
+        );
+        assert_eq!(
+            redact_url_credentials("https://example.com").as_deref(),
+            Some("https://example.com/")
+        );
+    }
+
+    #[test]
+    fn detect_install_source_identifies_managers() {
+        use std::path::Path;
+        assert_eq!(
+            detect_install_source(Some(Path::new(
+                "/usr/local/lib/node_modules/@tab-gl/aid-cli/linux/x64/aid"
+            ))),
+            "npm"
+        );
+        assert_eq!(
+            detect_install_source(Some(Path::new("/home/u/.cargo/bin/aid"))),
+            "cargo"
+        );
+        assert_eq!(
+            detect_install_source(Some(Path::new("/opt/homebrew/Cellar/aid-cli/2.1.0/bin/aid"))),
+            "homebrew"
+        );
+        assert_eq!(
+            detect_install_source(Some(Path::new(
+                r"C:\Users\u\scoop\apps\aid-cli\current\aid.exe"
+            ))),
+            "scoop"
+        );
+        assert_eq!(
+            detect_install_source(Some(Path::new("/usr/local/bin/aid"))),
+            "standalone"
+        );
+        assert_eq!(detect_install_source(None), "unknown");
     }
 }

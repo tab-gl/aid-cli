@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use crate::auth::oauth::{self, merge_tokens};
 use crate::auth::token;
 use crate::config::Config;
-use crate::error::{AidError, Result};
+use crate::error::{AidError, ErrorKind, Result};
 
 static REFRESH_MUTEX: Mutex<()> = Mutex::new(());
 
@@ -49,10 +49,7 @@ pub fn get_valid_access_token(config: &Config) -> Result<String> {
                 Ok(merged)
             }
             Err(err) => {
-                if err
-                    .message()
-                    .starts_with("Refresh failed because the session is no longer valid")
-                {
+                if err.kind() == ErrorKind::SessionInvalid {
                     token::clear_unlocked()?;
                 }
                 Err(err)
@@ -80,17 +77,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_session_reports_not_signed_in() {
-        // Uses the real user config dir, so only assert the message shape when
-        // no session exists; otherwise the call must not panic.
+    fn ensure_issuer_rejects_mismatched_session() {
         let config = Config::from_lookup(|_| None).unwrap();
-        match get_valid_access_token(&config) {
-            Ok(_) => {}
-            Err(err) => assert!(
-                err.message().contains("Not signed in")
-                    || err.message().contains("invalid or unsafe"),
-                "unexpected message: {err}"
-            ),
-        }
+        let mut tokens = token::Tokens::new("tok");
+        assert!(ensure_issuer(&tokens, &config).is_ok());
+        tokens.issuer = Some("https://other.example".to_string());
+        assert!(ensure_issuer(&tokens, &config).is_err());
     }
 }

@@ -163,3 +163,36 @@ fn malformed_and_unauthorised_callbacks_fail_cleanly() {
     assert_eq!(body.len(), 1);
     assert!(body[0].body.contains("code=real-code"));
 }
+
+#[test]
+fn slow_client_cannot_starve_real_callback_and_response_sets_security_headers() {
+    use std::io::Read;
+
+    let server = MockServer::start(vec![token_route()]);
+    let env = Env::new("oauth-concurrent");
+    let (child, port, state) = start_login(&env, &server, 5_000);
+
+    // Hold one incomplete socket open while sending the valid callback on a second socket.
+    let mut stalled = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stalled.write_all(b"GET /callback?").unwrap();
+
+    let mut real = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let req = format!(
+        "GET /callback?state={state}&code=winner HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    );
+    real.write_all(req.as_bytes()).unwrap();
+    let mut response = String::new();
+    let _ = real.read_to_string(&mut response);
+    let lower = response.to_ascii_lowercase();
+    assert!(lower.contains("content-security-policy:"), "{response}");
+    assert!(lower.contains("referrer-policy: no-referrer"), "{response}");
+
+    let output = wait_with_limit(child, Duration::from_secs(10));
+    drop(stalled);
+    assert!(
+        output.status.success(),
+        "stdout: {} stderr: {}",
+        support::stdout_of(&output),
+        stderr_of(&output)
+    );
+}

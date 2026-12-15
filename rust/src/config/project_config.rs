@@ -14,20 +14,33 @@ pub const RECOVERY_FILE: &str = ".aid-setup-recovery.json";
 
 /// Read a project JSON document, returning `None` when the file is absent.
 pub fn read(path: &Path, name: &str) -> Result<Option<Map<String, Value>>> {
-    let raw = match storage::read_to_string(path)? {
-        Some(raw) => raw,
-        None => return Ok(None),
+    let raw = match storage::read_to_string_checked(path) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => return Ok(None),
+        Err(err) if err.kind() == crate::error::ErrorKind::InvalidFileType => {
+            return Err(AidError::with_kind(
+                crate::error::ErrorKind::InvalidFileType,
+                format!(
+                    "{name} must be a regular file, not a symlink. The file was left untouched."
+                ),
+            ));
+        }
+        Err(err) => return Err(err),
     };
     let value: Value = serde_json::from_str(&raw).map_err(|_| {
-        AidError::new(format!(
-            "{name} contains invalid JSON. Fix it before continuing; the file was left untouched."
-        ))
+        AidError::with_kind(
+            crate::error::ErrorKind::InvalidJson,
+            format!(
+                "{name} contains invalid JSON. Fix it before continuing; the file was left untouched."
+            ),
+        )
     })?;
     match value {
         Value::Object(object) => Ok(Some(object)),
-        _ => Err(AidError::new(format!(
-            "{name} must contain a JSON object. The file was left untouched."
-        ))),
+        _ => Err(AidError::with_kind(
+            crate::error::ErrorKind::InvalidJson,
+            format!("{name} must contain a JSON object. The file was left untouched."),
+        )),
     }
 }
 

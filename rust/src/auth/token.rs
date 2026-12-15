@@ -4,8 +4,9 @@
 //! mode (0700), atomic replacement and the advisory lock file all match v1 so an
 //! existing `tokens.json` written by the Node CLI keeps working.
 
+use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::config::{paths, storage};
-use crate::error::{AidError, Result};
+use crate::error::{AidError, ErrorKind, Result};
 use crate::util;
 
 const LOCK_WAIT: Duration = Duration::from_secs(30);
@@ -23,7 +24,7 @@ const INVALID_SESSION: &str = "Stored Ace ID session is invalid or unsafe. Run `
 /// Stored OAuth tokens.
 ///
 /// Unknown fields written by another client are preserved through `extra`.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct Tokens {
     pub access_token: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,6 +46,25 @@ pub struct Tokens {
     pub issuer: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+impl fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let extra_keys: Vec<&str> = self.extra.keys().map(String::as_str).collect();
+        f.debug_struct("Tokens")
+            .field("access_token", &"[REDACTED]")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("id_token", &self.id_token.as_ref().map(|_| "[REDACTED]"))
+            .field("token_type", &self.token_type)
+            .field("scope", &self.scope)
+            .field("expires_at", &self.expires_at)
+            .field("issuer", &self.issuer)
+            .field("extra_keys", &extra_keys)
+            .finish()
+    }
 }
 
 impl Tokens {
@@ -104,25 +124,40 @@ impl Tokens {
                 }
             }
         }
+        let mut normalized = object.clone();
         if let Some(expires_at) = object.get("expires_at") {
             match expires_at.as_i64() {
                 Some(value) if value > 0 => {}
-                Some(_) => return Err(AidError::new("INVALID_TOKEN_DATA")),
+                Some(_) => {
+                    return Err(AidError::with_kind(
+                        ErrorKind::InvalidTokenData,
+                        "INVALID_TOKEN_DATA",
+                    ))
+                }
                 None => {
                     // Accept integral floats (e.g. 1.7e12) but reject fractions.
                     let number = expires_at
                         .as_f64()
                         .filter(|value| value.is_finite() && *value > 0.0 && value.fract() == 0.0)
-                        .ok_or_else(|| AidError::new("INVALID_TOKEN_DATA"))?;
-                    if number > i64::MAX as f64 {
-                        return Err(AidError::new("INVALID_TOKEN_DATA"));
+                        .ok_or_else(|| {
+                            AidError::with_kind(ErrorKind::InvalidTokenData, "INVALID_TOKEN_DATA")
+                        })?;
+                    if number >= i64::MAX as f64 {
+                        return Err(AidError::with_kind(
+                            ErrorKind::InvalidTokenData,
+                            "INVALID_TOKEN_DATA",
+                        ));
                     }
+                    normalized.insert(
+                        "expires_at".to_string(),
+                        Value::Number(serde_json::Number::from(number as i64)),
+                    );
                 }
             }
         }
 
-        let tokens: Tokens = serde_json::from_value(value.clone())
-            .map_err(|_| AidError::new("INVALID_TOKEN_DATA"))?;
+        let tokens: Tokens = serde_json::from_value(Value::Object(normalized))
+            .map_err(|_| AidError::with_kind(ErrorKind::InvalidTokenData, "INVALID_TOKEN_DATA"))?;
         tokens.validated()
     }
 }
@@ -205,7 +240,7 @@ pub fn is_lock_held(lock: &Path) -> Option<bool> {
 pub fn is_expiring_soon(tokens: &Tokens, leeway_ms: i64) -> bool {
     match tokens.expires_at {
         None => true,
-        Some(expires_at) => util::now_ms() + leeway_ms >= expires_at,
+        Some(expires_at) => util::now_ms().saturating_add(leeway_ms) >= expires_at,
     }
 }
 
@@ -221,21 +256,32 @@ pub fn load_from(file: &Path) -> Result<Option<Tokens>> {
     let raw = match storage::read_to_string_checked(file) {
         Ok(Some(raw)) => raw,
         Ok(None) => return Ok(None),
-        Err(err) if err.message() == "INVALID_FILE_TYPE" => {
-            return Err(AidError::new(INVALID_SESSION))
+        Err(err) if err.kind() == ErrorKind::InvalidFileType => {
+            return Err(AidError::with_kind(
+                ErrorKind::InvalidFileType,
+                INVALID_SESSION,
+            ))
         }
         Err(err) => return Err(err),
     };
     let value: Value = match serde_json::from_str(&raw) {
         Ok(value) => value,
-        Err(_) => return Err(AidError::new(INVALID_SESSION)),
+        Err(_) => {
+            return Err(AidError::with_kind(
+                ErrorKind::InvalidTokenData,
+                INVALID_SESSION,
+            ))
+        }
     };
     match Tokens::from_json(&value) {
         Ok(tokens) => {
             storage::harden_file(file, storage::PRIVATE_FILE_MODE)?;
             Ok(Some(tokens))
         }
-        Err(_) => Err(AidError::new(INVALID_SESSION)),
+        Err(_) => Err(AidError::with_kind(
+            ErrorKind::InvalidTokenData,
+            INVALID_SESSION,
+        )),
     }
 }
 
@@ -322,7 +368,8 @@ fn acquire_lock(lock: &Path) -> Result<LockGuard> {
             return Ok(LockGuard { _file: file });
         }
         if started.elapsed() >= LOCK_WAIT {
-            return Err(AidError::new(
+            return Err(AidError::with_kind(
+                ErrorKind::LockTimeout,
                 "Timed out waiting for the Ace ID session lock held by another aid process.",
             ));
         }
@@ -331,12 +378,25 @@ fn acquire_lock(lock: &Path) -> Result<LockGuard> {
 }
 
 fn open_lock_file(lock: &Path) -> std::io::Result<fs::File> {
+    #[cfg(not(unix))]
+    {
+        if let Ok(meta) = fs::symlink_metadata(lock) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "session lock path is a symlink or not a regular file",
+                ));
+            }
+        }
+    }
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(storage::PRIVATE_FILE_MODE);
+        options
+            .mode(storage::PRIVATE_FILE_MODE)
+            .custom_flags(libc::O_NOFOLLOW);
     }
     #[cfg(windows)]
     {
@@ -346,7 +406,14 @@ fn open_lock_file(lock: &Path) -> std::io::Result<fs::File> {
         // while another process holds a lock on the open file.
         options.share_mode(0x3);
     }
-    options.open(lock)
+    let file = options.open(lock)?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "session lock path is not a regular file",
+        ));
+    }
+    Ok(file)
 }
 
 /// Record the owner PID for diagnostics. Best effort: ownership is the OS lock.
@@ -358,6 +425,7 @@ fn record_owner(file: &fs::File) {
     );
     let _ = file.set_len(0);
     let mut writer: &fs::File = file;
+    let _ = writer.seek(SeekFrom::Start(0));
     let _ = writer.write_all(payload.as_bytes());
     let _ = file.sync_all();
 }
@@ -368,15 +436,9 @@ fn record_owner(file: &fs::File) {
 fn try_lock_exclusive(file: &fs::File) -> std::io::Result<bool> {
     use std::os::unix::io::AsRawFd;
 
-    extern "C" {
-        fn flock(fd: i32, operation: i32) -> i32;
-    }
-    const LOCK_EX: i32 = 2;
-    const LOCK_NB: i32 = 4;
-
     loop {
         // SAFETY: `fd` is a valid open descriptor owned by `file` for this call.
-        let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc == 0 {
             return Ok(true);
         }
@@ -574,6 +636,43 @@ mod tests {
         assert!(lock.exists(), "the lock file remains after release");
         let next = acquire_lock(&lock).expect("the persistent lock file is reusable");
         drop(next);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn debug_redacts_token_values() {
+        let mut tokens = Tokens::new("secret-access-value");
+        tokens.refresh_token = Some("secret-refresh-value".to_string());
+        tokens.id_token = Some("secret-id-value".to_string());
+        let rendered = format!("{tokens:?}");
+        assert!(!rendered.contains("secret-access-value"));
+        assert!(!rendered.contains("secret-refresh-value"));
+        assert!(!rendered.contains("secret-id-value"));
+        assert!(rendered.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn accepts_integral_float_expires_at_and_saturates_leeway() {
+        let value = serde_json::json!({
+            "access_token": "tok",
+            "expires_at": 1.7e12
+        });
+        let tokens = Tokens::from_json(&value).unwrap();
+        assert_eq!(tokens.expires_at, Some(1_700_000_000_000));
+        assert!(is_expiring_soon(&tokens, i64::MAX));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_lock_file_is_refused() {
+        let dir = lock_dir("symlink");
+        let target = dir.join("victim");
+        fs::write(&target, "keep").unwrap();
+        let lock = dir.join("tokens.json.lock");
+        let _ = fs::remove_file(&lock);
+        std::os::unix::fs::symlink(&target, &lock).unwrap();
+        assert!(open_lock_file(&lock).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
         fs::remove_dir_all(&dir).ok();
     }
 

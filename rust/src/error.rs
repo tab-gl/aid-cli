@@ -10,9 +10,27 @@ use std::fmt;
 ///
 /// The message is printed verbatim (after the `✗` marker) and the process exits
 /// with status 1, matching v1 behaviour.
+/// Machine-readable failure classification so internal callers do not match
+/// on translated or user-facing error text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ErrorKind {
+    #[default]
+    General,
+    InvalidFileType,
+    InvalidJson,
+    InvalidTokenData,
+    SessionInvalid,
+    LockTimeout,
+}
+
+/// A user-facing CLI failure.
+///
+/// The message is printed verbatim (after the `✗` marker) and the process exits
+/// with status 1, matching v1 behaviour.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AidError {
     message: String,
+    kind: ErrorKind,
     silent: bool,
 }
 
@@ -20,6 +38,15 @@ impl AidError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            kind: ErrorKind::General,
+            silent: false,
+        }
+    }
+
+    pub fn with_kind(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind,
             silent: false,
         }
     }
@@ -28,12 +55,17 @@ impl AidError {
     pub fn silent() -> Self {
         Self {
             message: String::new(),
+            kind: ErrorKind::General,
             silent: true,
         }
     }
 
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    pub fn kind(&self) -> ErrorKind {
+        self.kind
     }
 
     pub fn is_silent(&self) -> bool {
