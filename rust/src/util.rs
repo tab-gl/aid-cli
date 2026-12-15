@@ -89,6 +89,119 @@ pub fn js_seconds(ms: u64) -> String {
     text
 }
 
+/// Check whether an executable named `name` (or an explicit path) is runnable.
+pub fn command_exists(name: &str) -> bool {
+    find_command(name).is_some()
+}
+
+/// Locate all matching executables named `name` on `PATH` (or check an explicit path).
+pub fn find_commands(name: &str) -> Vec<std::path::PathBuf> {
+    if name.is_empty() {
+        return Vec::new();
+    }
+    let path = std::path::Path::new(name);
+    if path.components().count() > 1 {
+        return if is_executable_file(path) {
+            vec![path.to_path_buf()]
+        } else {
+            Vec::new()
+        };
+    }
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if is_executable_file(&candidate) && !found.contains(&candidate) {
+            found.push(candidate);
+        }
+        #[cfg(windows)]
+        for extension in ["exe", "cmd", "bat"] {
+            let win_candidate = dir.join(format!("{name}.{extension}"));
+            if is_executable_file(&win_candidate) && !found.contains(&win_candidate) {
+                found.push(win_candidate);
+            }
+        }
+    }
+    found
+}
+
+/// Locate the first matching executable named `name` on `PATH`.
+pub fn find_command(name: &str) -> Option<std::path::PathBuf> {
+    find_commands(name).into_iter().next()
+}
+
+fn is_executable_file(path: &std::path::Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Return a URL string with any embedded username/password replaced by `[REDACTED]`.
+pub fn redact_url_credentials(raw: &str) -> Option<String> {
+    let mut parsed = url::Url::parse(raw.trim()).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        let _ = parsed.set_username("REDACTED");
+        let _ = parsed.set_password(None);
+        return Some(parsed.to_string().replacen("REDACTED@", "[REDACTED]@", 1));
+    }
+    Some(parsed.to_string())
+}
+
+/// Detect how the current CLI binary was installed based on its executable path.
+pub fn detect_install_source(exe: Option<&std::path::Path>) -> &'static str {
+    let Some(exe) = exe else {
+        return "unknown";
+    };
+    let lower = exe.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    if lower.contains("/node_modules/")
+        && (lower.contains("/@tab-gl/aid-cli/") || lower.contains("/ace-id-cli/"))
+    {
+        "npm"
+    } else if lower.contains("/.cargo/bin/") {
+        "cargo"
+    } else if lower.contains("/cellar/aid-cli/")
+        || lower.contains("/homebrew/cellar/aid-cli/")
+        || lower.contains("/linuxbrew/cellar/aid-cli/")
+    {
+        "homebrew"
+    } else if lower.contains("/scoop/apps/aid-cli/") || lower.contains("/scoop/shims/") {
+        "scoop"
+    } else {
+        "standalone"
+    }
+}
+
+/// Return the Rust target triple this binary was compiled for (when supported).
+pub fn current_target_triple() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
+        ("linux", "aarch64") => Some("aarch64-unknown-linux-gnu"),
+        ("linux", "arm") => Some("armv7-unknown-linux-gnueabihf"),
+        ("windows", "x86_64") => Some("x86_64-pc-windows-msvc"),
+        ("windows", "aarch64") => Some("aarch64-pc-windows-msvc"),
+        ("macos", "aarch64") => Some("aarch64-apple-darwin"),
+        ("macos", "x86_64") => Some("x86_64-apple-darwin"),
+        ("android", "aarch64") => Some("aarch64-linux-android"),
+        ("android", "arm") => Some("armv7-linux-androideabi"),
+        ("android", "x86_64") => Some("x86_64-linux-android"),
+        _ => None,
+    }
+}
+
 /// Constant-time-ish string equality for security-sensitive comparisons.
 pub fn constant_time_eq(left: &str, right: &str) -> bool {
     let (a, b) = (left.as_bytes(), right.as_bytes());

@@ -18,13 +18,26 @@ pub fn version() -> &'static str {
 ///
 /// Returns the process exit code: 0 on success, 1 on the first error.
 pub fn run(argv: &[String]) -> i32 {
+    let mut skip_update_notice = argv.iter().any(|arg| arg == "--offline");
     for chain in split_command_chain(argv) {
+        if let Some(first) = chain.first() {
+            if matches!(
+                first.as_str(),
+                "doctor" | "help" | "h" | "--help" | "-h" | "version" | "-v" | "--version"
+            ) {
+                skip_update_notice = true;
+            }
+        }
         if let Err(err) = run_command(&chain) {
-            terminal::failure(err.message());
+            if !err.is_silent() {
+                terminal::failure(err.message());
+            }
             return 1;
         }
     }
-    crate::update::maybe_notify(argv);
+    if !skip_update_notice {
+        crate::update::maybe_notify(argv);
+    }
     0
 }
 
@@ -98,6 +111,7 @@ pub fn normalize(command: &str, args: &[String]) -> (&'static str, Vec<String>) 
         "link" => ("link", args.to_vec()),
         "sync" => ("sync", args.to_vec()),
         "test-auth" => ("test-auth", args.to_vec()),
+        "doctor" => ("doctor", args.to_vec()),
         _ => ("", args.to_vec()),
     }
 }
@@ -130,6 +144,7 @@ fn run_command(argv: &[String]) -> Result<()> {
         "clients" => commands::clients::run(&args),
         "link" => commands::link::run(&args),
         "sync" => commands::sync::run(&args),
+        "doctor" => crate::doctor::run(&args),
         "" => Err(AidError::new(format!("Unknown command: {command}"))),
         _ => Err(AidError::new(format!("Unknown command: {command}"))),
     }
@@ -159,6 +174,10 @@ pub fn print_help() {
         (
             "test-auth [--json]",
             "Verify the current session; supports JSON output",
+        ),
+        (
+            "doctor [--json] [--fix]",
+            "Diagnose environment, auth, network, project, and SDK health",
         ),
         ("apps", "Manage applications"),
         (

@@ -131,10 +131,74 @@ fn tokens_path() -> Result<PathBuf> {
     paths::tokens_file()
 }
 
-fn lock_path(file: &Path) -> PathBuf {
+/// Return the lock file path paired with a token file path.
+pub fn lock_path_for(file: &Path) -> PathBuf {
     let mut name = file.as_os_str().to_os_string();
     name.push(".lock");
     PathBuf::from(name)
+}
+
+fn lock_path(file: &Path) -> PathBuf {
+    lock_path_for(file)
+}
+
+/// Strictly read-only outcome of inspecting a token file on disk.
+#[derive(Debug)]
+pub enum TokenInspection {
+    Missing,
+    InvalidFileType,
+    Unreadable(String),
+    InvalidJson,
+    InvalidData,
+    Valid(Tokens),
+}
+
+/// Inspect a token file without creating directories, modifying permissions, or
+/// refreshing tokens.
+pub fn inspect_from(file: &Path) -> TokenInspection {
+    let raw = match storage::read_to_string_checked(file) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => return TokenInspection::Missing,
+        Err(err) if err.message() == "INVALID_FILE_TYPE" => {
+            return TokenInspection::InvalidFileType;
+        }
+        Err(err) => return TokenInspection::Unreadable(err.message().to_string()),
+    };
+    let value: Value = match serde_json::from_str(&raw) {
+        Ok(value) => value,
+        Err(_) => return TokenInspection::InvalidJson,
+    };
+    match Tokens::from_json(&value) {
+        Ok(tokens) => TokenInspection::Valid(tokens),
+        Err(_) => TokenInspection::InvalidData,
+    }
+}
+
+/// Best-effort read-only check of whether an existing lock file is currently
+/// held by another process. Never creates the lock file or follows symlinks.
+pub fn is_lock_held(lock: &Path) -> Option<bool> {
+    let meta = fs::symlink_metadata(lock).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return None;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.write(true).share_mode(0x3);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(lock).ok()?;
+    match try_lock_exclusive(&file) {
+        Ok(true) => Some(false),
+        Ok(false) => Some(true),
+        Err(_) => None,
+    }
 }
 
 /// True when the token is missing, or expires within the refresh leeway.

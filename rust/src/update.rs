@@ -22,7 +22,7 @@ pub const RELEASES_PAGE: &str = "https://github.com/tab-gl/aid-cli/releases";
 pub const UPDATE_URL_ENV: &str = "AIDC_UPDATE_URL";
 /// Set to any value to disable the check entirely.
 pub const DISABLE_ENV: &str = "AIDC_NO_UPDATE_CHECK";
-const CACHE_FILE: &str = "update-check.json";
+pub const CACHE_FILE: &str = "update-check.json";
 const CHECK_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(2);
 

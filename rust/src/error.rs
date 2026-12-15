@@ -13,17 +13,31 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AidError {
     message: String,
+    silent: bool,
 }
 
 impl AidError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            silent: false,
+        }
+    }
+
+    /// Build a failure whose details were already printed (e.g. `aid doctor`).
+    pub fn silent() -> Self {
+        Self {
+            message: String::new(),
+            silent: true,
         }
     }
 
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    pub fn is_silent(&self) -> bool {
+        self.silent
     }
 }
 
