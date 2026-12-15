@@ -185,7 +185,7 @@ pub enum TokenInspection {
     Unreadable(String),
     InvalidJson,
     InvalidData,
-    Valid(Tokens),
+    Valid(Box<Tokens>),
 }
 
 /// Inspect a token file without creating directories, modifying permissions, or
