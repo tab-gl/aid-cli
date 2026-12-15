@@ -222,3 +222,62 @@ Apples-to-apples comparison on the same runner (`25` warm runs per command, `AID
   2. `config::paths::tests::xdg_config_home_is_respected` now asserts `APPDATA` resolution on Windows rather than calling `config_dir_from` with only `XDG_CONFIG_HOME`.
   3. `http::classify` / body reads now check `std::io::ErrorKind::TimedOut` / `WouldBlock` and Windows `WSAETIMEDOUT` (`os error 10060`) in addition to message substrings.
 - **Release publishing:** No release tags have been pushed. Before tagging `v2.1.0-rc.1`, confirm repository secrets `NPM_TOKEN` and `CARGO_REGISTRY_TOKEN` are configured (unavailable to inspect via `gh secret list` HTTP 403) and mark PR #20 ready for review/merge.
+
+---
+
+## 9. Final `2.1.0` Verification & Benchmark Results
+
+Promoted directly to stable **`2.1.0`** (skipping `rc.X`) after completing P0
+release hardening (`aid migrate`, `aid doctor --fix --dry-run` / `--report`,
+rollback helpers & `aid upgrade --rollback`, JSON contract tests, recovery
+tests), P1 CLI workflows (named profiles, multi-project registry,
+`aid network diagnose`, `aid upgrade --channel stable|next`), the JS SDK rename
+from `ace-id-sdk` to **`ace-id`** with `aid sdk install <ver>` / `pin` / `unpin`,
+UX & accessibility modernization (global UI flags, structured errors +
+`AIDC_ERROR_FORMAT=json`, command discovery, interactive TTY dashboard,
+zero-dependency raw-mode searchable `select`, setup wizard `back`/`cancel`),
+`rust/docs/ROLLBACK.md`, and the drop-in `docs/` bundle.
+
+- **CI run:** `49554147634` (commit `e6dcda7`, **14/14 `completed/success`** —
+  `fmt`, `clippy -D warnings`, `cargo test`, `cargo package`, `cargo-audit`,
+  MSRV `1.88`, 6 native targets incl. `windows-11-arm`, 3 Android targets,
+  `linux-arm32`, and `verify SHA256SUMS + npm tarball (10 targets)`).
+- **Dependencies:** 90 locked crates (0 new dependencies added, 0 advisories).
+- **Codebase & tests:** 61 `rust/src/*.rs` files (21,336 lines, 188 `#[test]`
+  unit tests), 18 `rust/tests/*.rs` files (4,751 lines, 135 `#[test]`
+  integration tests) — **323 `#[test]` total** (`+20` vs `2.1.0-rc.1`).
+
+### Startup & memory (`ubuntu-latest`, run `49554147634`, check-run `152576082615`)
+
+| Command | `v2.0.2` cold / med / min | `v2.0.2` RSS | `2.1.0` cold / med / min | `2.1.0` RSS |
+| --- | --- | --- | --- | --- |
+| `--version` | 1.42 / 0.96 / 0.89 ms | 3,092 KB | 1.43 / 0.93 / 0.91 ms | 3,228 KB |
+| `--help` | 1.11 / 1.09 / 1.04 ms | 3,320 KB | 1.22 / 1.17 / 1.14 ms | 3,388 KB |
+| `logout` | 1.56 / 1.42 / 1.33 ms | 3,544 KB | 4.05 / 1.46 / 1.34 ms | 3,492 KB |
+
+### Staged release asset sizes (`2.1.0`, run `49554147634`, check-run `152577394023`)
+
+| Target | Asset | `2.1.0` bytes |
+| --- | --- | --- |
+| `x86_64-unknown-linux-gnu` | `aid-x86_64-unknown-linux-gnu` | 2,521,176 |
+| `aarch64-unknown-linux-gnu` | `aid-aarch64-unknown-linux-gnu` | 2,167,856 |
+| `armv7-unknown-linux-gnueabihf` | `aid-armv7-unknown-linux-gnueabihf` | 1,969,460 |
+| `x86_64-pc-windows-msvc` | `aid-x86_64-pc-windows-msvc.exe` | 2,157,056 |
+| `aarch64-pc-windows-msvc` | `aid-aarch64-pc-windows-msvc.exe` | 1,876,480 |
+| `aarch64-apple-darwin` | `aid-aarch64-apple-darwin` | 1,869,968 |
+| `x86_64-apple-darwin` | `aid-x86_64-apple-darwin` | 2,175,448 |
+| `aarch64-linux-android` | `aid-aarch64-linux-android` | 2,120,872 |
+| `armv7-linux-androideabi` | `aid-armv7-linux-androideabi` | 1,450,868 |
+| `x86_64-linux-android` | `aid-x86_64-linux-android` | 2,504,096 |
+| **Original 9 binaries** | | **18,936,800** (`+3,757,796` vs `v2.0.2`) |
+| **All 10 binaries** | | **20,813,280 (19.85 MiB)** |
+| `SHA256SUMS` | `SHA256SUMS` | 944 (all 10 entries verified `OK`) |
+| npm tarball (`@tab-gl/aid-cli`) | `tab-gl-aid-cli-2.1.0.tgz` (14 files) | 11,486,785 (10.95 MiB) |
+
+### Post-merge release checklist
+
+1. Confirm `NPM_TOKEN` and `CARGO_REGISTRY_TOKEN` repository secrets are set
+   before pushing tag `v2.1.0` (which triggers `.github/workflows/release-stable.yml`).
+2. Publish the **`ace-id`** JavaScript/TypeScript SDK package to npm (currently
+   declared as `0.2.5` in `tab-gl/aid-sdk`).
+
