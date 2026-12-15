@@ -248,7 +248,9 @@ impl<'a> Request<'a> {
             .take((limit as u64).saturating_add(1));
         match reader.read_to_end(&mut body) {
             Ok(_) => {}
-            Err(err) if is_timeout(&err.to_string()) => return Err(HttpError::Timeout),
+            Err(err) if io_error_is_timeout(&err) || is_timeout(&err.to_string()) => {
+                return Err(HttpError::Timeout);
+            }
             Err(err) => return Err(HttpError::Transport(err.to_string())),
         }
         if body.len() > limit {
@@ -600,7 +602,7 @@ fn classify(transport: &ureq::Transport) -> HttpError {
         .map(|error| error.to_string())
         .unwrap_or_default();
 
-    if is_timeout(&message) || is_timeout(&source) {
+    if is_timeout(&message) || is_timeout(&source) || error_chain_is_timeout(transport) {
         return HttpError::Timeout;
     }
     if matches!(transport.kind(), ureq::ErrorKind::TooManyRedirects)
@@ -613,9 +615,43 @@ fn classify(transport: &ureq::Transport) -> HttpError {
     HttpError::Transport(crate::api::errors::sanitize_detail(&message))
 }
 
+fn io_error_is_timeout(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(10060) {
+        return true;
+    }
+    false
+}
+
+fn error_chain_is_timeout(mut err: &(dyn std::error::Error + 'static)) -> bool {
+    loop {
+        if let Some(io_err) = err.downcast_ref::<std::io::Error>() {
+            if io_error_is_timeout(io_err) {
+                return true;
+            }
+        }
+        if is_timeout(&err.to_string()) {
+            return true;
+        }
+        let Some(next) = err.source() else {
+            return false;
+        };
+        err = next;
+    }
+}
+
 fn is_timeout(message: &str) -> bool {
     let message = message.to_lowercase();
-    message.contains("timed out") || message.contains("timeout")
+    message.contains("timed out")
+        || message.contains("timeout")
+        || message.contains("did not properly respond")
+        || message.contains("os error 10060")
 }
 
 fn hex_nibble(byte: u8) -> Option<u8> {
@@ -756,6 +792,12 @@ mod tests {
     fn timeout_detection_matches_ureq_messages() {
         assert!(is_timeout("timed out reading response"));
         assert!(is_timeout("Operation timed out"));
+        assert!(is_timeout(
+            "A connection attempt failed because the connected party did not properly respond"
+        ));
+        assert!(is_timeout("socket failed (os error 10060)"));
+        let io_err = std::io::Error::new(std::io::ErrorKind::TimedOut, "localized");
+        assert!(error_chain_is_timeout(&io_err));
         assert!(!is_timeout("connection refused"));
     }
 
