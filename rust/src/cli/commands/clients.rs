@@ -9,9 +9,9 @@ use crate::api::{api_fetch, api_get_json, api_json};
 use crate::cli::args::{self, flag, multi, value};
 use crate::cli::commands::list_options::{filter_resources, parse_list_options, string_list};
 use crate::cli::commands::{cell, expect_object, expect_object_array, non_empty, value_text};
-use crate::config::storage;
+use crate::config::project_config::{self, CONFIG_FILE};
 use crate::config::Config;
-use crate::error::{AidError, Result};
+use crate::error::{AidError, ErrorKind, Result};
 use crate::terminal::{
     command_list, fields, json_output, show_banner, success, table, usage, warn,
 };
@@ -23,17 +23,36 @@ const GET_USAGE: &str = "Usage: aid clients get <client_id> [--json]";
 const DELETE_USAGE: &str = "Usage: aid clients delete <client_id>";
 const ROTATE_USAGE: &str = "Usage: aid clients rotate-secret <client_id>";
 
-const CONFIG_FILE: &str = ".aid.json";
-
 pub fn run(argv: &[String]) -> Result<()> {
     let (sub, rest) = match argv.split_first() {
         Some((sub, rest)) => (sub.as_str(), rest),
         None => ("", &[][..]),
     };
 
+    let is_help = rest.len() == 1 && matches!(rest[0].as_str(), "--help" | "-h");
     match sub {
-        "" | "help" | "--help" => {
+        "" | "help" | "--help" | "-h" => {
             print_help();
+            Ok(())
+        }
+        "list" if is_help => {
+            println!("{LIST_USAGE}");
+            Ok(())
+        }
+        "create" if is_help => {
+            println!("{CREATE_USAGE}");
+            Ok(())
+        }
+        "get" if is_help => {
+            println!("{GET_USAGE}");
+            Ok(())
+        }
+        "delete" if is_help => {
+            println!("{DELETE_USAGE}");
+            Ok(())
+        }
+        "rotate-secret" if is_help => {
+            println!("{ROTATE_USAGE}");
             Ok(())
         }
         "list" => list(rest),
@@ -80,31 +99,27 @@ struct LocalConfig {
 
 fn read_local_config(root: &Path) -> Result<Option<LocalConfig>> {
     let file = root.join(CONFIG_FILE);
-    let Some(raw) = storage::read_to_string(&file).map_err(|err| {
-        AidError::new(format!(
-            "Could not inspect local .aid.json: {}",
-            err.message()
-        ))
-    })?
-    else {
-        return Ok(None);
+    let object = match project_config::read(&file, CONFIG_FILE) {
+        Ok(Some(object)) => object,
+        Ok(None) => return Ok(None),
+        Err(err) if err.kind() == ErrorKind::InvalidJson => return Ok(None),
+        Err(err) => {
+            return Err(AidError::new(format!(
+                "Could not inspect local .aid.json: {}",
+                err.message()
+            )));
+        }
     };
-    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-        return Ok(None);
-    };
-    if !value.is_object() {
-        return Ok(None);
-    }
     Ok(Some(LocalConfig {
-        client_id: value
+        client_id: object
             .get("client_id")
             .and_then(Value::as_str)
             .map(str::to_string),
-        app_id: value
+        app_id: object
             .get("app_id")
             .and_then(Value::as_str)
             .map(str::to_string),
-        redirect_uri: value
+        redirect_uri: object
             .get("redirect_uri")
             .and_then(Value::as_str)
             .map(str::to_string),
@@ -464,7 +479,14 @@ fn get(argv: &[String]) -> Result<()> {
 }
 
 fn delete(argv: &[String]) -> Result<()> {
+    if argv.len() == 1 && matches!(argv[0].as_str(), "--help" | "-h") {
+        println!("{DELETE_USAGE}");
+        return Ok(());
+    }
     let config = Config::from_env()?;
+    if argv.len() != 1 {
+        return Err(AidError::new(DELETE_USAGE));
+    }
     let Some(id) = non_empty(argv.first().map(String::as_str)) else {
         return Err(AidError::new(DELETE_USAGE));
     };
@@ -490,7 +512,14 @@ fn delete(argv: &[String]) -> Result<()> {
 }
 
 fn rotate_secret(argv: &[String]) -> Result<()> {
+    if argv.len() == 1 && matches!(argv[0].as_str(), "--help" | "-h") {
+        println!("{ROTATE_USAGE}");
+        return Ok(());
+    }
     let config = Config::from_env()?;
+    if argv.len() != 1 {
+        return Err(AidError::new(ROTATE_USAGE));
+    }
     let Some(id) = non_empty(argv.first().map(String::as_str)) else {
         return Err(AidError::new(ROTATE_USAGE));
     };

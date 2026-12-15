@@ -151,12 +151,13 @@ metadata.
 ## sync
 
 ```text
-aid sync [<app_id>] [--dry-run]
+aid sync [<app_id>] [--dry-run] [--json]
 ```
 
 Reconciles `.aid.json` with the server:
 
 - `--dry-run` prints the plan and writes nothing.
+- `--json` outputs a machine-readable JSON diff/result payload.
 - Without changes it reports `No metadata changes detected.`
 - With changes it rewrites only `app_name`, `app_description`, `redirect_uri` and
   `scopes`, sets `synced_at`, and leaves every other key untouched.
@@ -164,6 +165,78 @@ Reconciles `.aid.json` with the server:
   abandoned and the command fails.
 - `sync <app_id>` replaces the current link (equivalent to `aid link <app_id> --force`).
 - Refuses projects linked to a different issuer.
+
+## doctor
+
+```text
+aid doctor [--offline] [--json] [--check <category>[,...]] [--fix]
+```
+
+Runs read-only diagnostic checks across 9 categories (`installation`,
+`configuration`, `filesystem`, `auth`, `network`, `project`, `sdk`, `updates`,
+`security`).
+
+- `--offline` skips network probes (issuer reachability, `/me`, release check).
+- `--json` emits a versioned report (`schema_version: 1`).
+- `--check` filters to one or more categories (repeatable or comma-separated).
+- `--fix` applies only safe, symlink-refusing local repairs (POSIX `0700`/`0600`
+  permissions on the config dir, `tokens.json`, `tokens.json.lock`, and
+  `.aid.json`; clearing corrupt `update-check.json`; removing leftover `*.tmp`
+  files). Never deletes `tokens.json` or mutates remote state.
+
+## sdk
+
+```text
+aid sdk status [--json]
+aid sdk install [--dry-run]
+aid sdk update [--dry-run]
+aid sdk repair
+```
+
+Inspects or manages the detected project's Ace ID SDK (JavaScript/TypeScript via
+`npm`/`pnpm`/`yarn`/`bun`, or Android pinned `library-release.aar` from
+`tab-gl/aid-sdk`).
+
+## config
+
+```text
+aid config show [--json]
+aid config validate [--json]
+aid config path [--json]
+```
+
+Inspects effective resolved configuration and source attribution (with proxy
+credentials redacted), validates `AIDC_*`, proxy URLs, and `.aid.json`, or prints
+configuration file paths.
+
+## cache
+
+```text
+aid cache status [--json]
+aid cache clean [--dry-run] [--json]
+```
+
+Inspects or removes CLI cache artifacts (`update-check.json` and leftover `*.tmp`
+files only; never touches `tokens.json` or `.aid.json`).
+
+## upgrade
+
+```text
+aid upgrade [--check] [--version <ver>] [--json]
+```
+
+Checks for a newer GitHub release or upgrades the installed binary. When managed
+by npm, Cargo, Homebrew, or Scoop, delegates to that package manager; for
+standalone binaries, verifies `SHA256SUMS` before atomic replacement.
+
+## completions
+
+```text
+aid completions <bash|zsh|fish|powershell>
+```
+
+Prints a shell completion script to stdout (without update notices or ANSI
+escapes).
 
 ## Exit codes and streams
 

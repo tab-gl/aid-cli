@@ -4,11 +4,20 @@ use crate::auth::oauth::{exchange_code, merge_tokens, open_browser, CallbackServ
 use crate::auth::pkce::{challenge_for, generate_state, generate_verifier};
 use crate::auth::token;
 use crate::config::Config;
-use crate::error::Result;
+use crate::error::{AidError, Result};
 use crate::terminal::info;
 use crate::terminal::spinner::Spinner;
 
-pub fn run(_args: &[String]) -> Result<()> {
+const USAGE: &str = "Usage: aid login";
+
+pub fn run(args: &[String]) -> Result<()> {
+    if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    if !args.is_empty() {
+        return Err(AidError::new(USAGE));
+    }
     let config = Config::from_env()?;
 
     let verifier = generate_verifier()?;
@@ -25,7 +34,7 @@ pub fn run(_args: &[String]) -> Result<()> {
     info("If it doesn't open automatically, visit:");
     println!("  {authorize_url}\n");
 
-    open_browser(&authorize_url);
+    let _ = open_browser(&authorize_url);
 
     let spinner = Spinner::start("Waiting for you to authorize in the browser…");
     let code = match callback.wait_for_code(&config, &state) {

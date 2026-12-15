@@ -4,7 +4,7 @@
 //! configuration formats and the v1 user-facing messages, while removing the
 //! Node.js runtime requirement.
 
-use ace_id_cli::cli;
+use aid_cli::cli;
 
 fn main() {
     // Match v1 (and every Unix CLI): a closed pipe (`aid --help | head`) ends the

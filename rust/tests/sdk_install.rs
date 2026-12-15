@@ -8,9 +8,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ace_id_cli::project::detect::Project;
-use ace_id_cli::project::SdkMode;
-use ace_id_cli::sdk::install::{install_js_sdk, STATUS_INSTALLED, STATUS_INSTALL_FAILED};
+use aid_cli::project::detect::Project;
+use aid_cli::project::SdkMode;
+use aid_cli::sdk::install::{install_js_sdk, STATUS_INSTALLED, STATUS_INSTALL_FAILED};
 
 fn fake_npm(script: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -36,7 +36,7 @@ fn project() -> Project {
     Project {
         kind: "node".to_string(),
         label: "test".to_string(),
-        sdk: "ace-id-sdk".to_string(),
+        sdk: "ace-id".to_string(),
         sdk_mode: SdkMode::Build,
         package_manager: Some("npm".to_string()),
         sdk_path: None,
@@ -70,9 +70,13 @@ fn package_manager_failures_and_hangs_never_block_setup() {
     let (status, _) = install_with(&fake_npm("echo boom >&2; exit 3"), &root);
     assert_eq!(status, STATUS_INSTALL_FAILED);
 
-    // 3. A chatty successful install completes with bounded output.
-    let (status, elapsed) =
-        install_with(&fake_npm("head -c 5000000 /dev/zero | tr '\\0' x"), &root);
+    // 3. A chatty successful install completes with bounded output. Give slow
+    // CI runners (such as macOS Intel) ample headroom for the 5 MB pipe.
+    std::env::set_var("AIDC_SDK_INSTALL_TIMEOUT_MS", "10000");
+    let (status, elapsed) = install_with(
+        &fake_npm("head -c 5000000 /dev/zero | LC_ALL=C tr '\\0' x"),
+        &root,
+    );
     assert_eq!(status, STATUS_INSTALLED);
     assert!(elapsed < Duration::from_secs(15), "took {elapsed:?}");
 

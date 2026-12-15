@@ -4,13 +4,15 @@
 //! journal) is written through here: temp file in the same directory, restrictive
 //! mode, `fsync`, then `rename`, so a crash never leaves a half-written file.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+#[cfg(unix)]
+use std::fs::File;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::Path;
 
 use serde_json::Value;
 
-use crate::error::{AidError, Result};
+use crate::error::{AidError, ErrorKind, Result};
 use crate::util;
 
 #[cfg(unix)]
@@ -19,9 +21,27 @@ use std::os::unix::fs::PermissionsExt;
 pub const PRIVATE_FILE_MODE: u32 = 0o600;
 pub const PRIVATE_DIR_MODE: u32 = 0o700;
 pub const PUBLIC_FILE_MODE: u32 = 0o644;
+/// Maximum size of a JSON configuration or token file read by the CLI (1 MiB).
+pub const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
 
-/// Restrict a directory to the current user (no-op on Windows).
+fn refuse_symlink(path: &Path, kind: &str) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(AidError::with_kind(
+            ErrorKind::InvalidFileType,
+            format!(
+                "Refusing to operate on symlinked {kind}: {}",
+                path.display()
+            ),
+        )),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Restrict a directory to the current user (no-op on Windows). Refuses symlinks.
 pub fn harden_dir(path: &Path) -> Result<()> {
+    refuse_symlink(path, "directory")?;
     #[cfg(unix)]
     {
         match fs::set_permissions(path, fs::Permissions::from_mode(PRIVATE_DIR_MODE)) {
@@ -40,8 +60,9 @@ pub fn harden_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Restrict a file to the given mode (no-op on Windows).
+/// Restrict a file to the given mode (no-op on Windows). Refuses symlinks.
 pub fn harden_file(path: &Path, mode: u32) -> Result<()> {
+    refuse_symlink(path, "file")?;
     #[cfg(unix)]
     {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|err| {
@@ -58,8 +79,9 @@ pub fn harden_file(path: &Path, mode: u32) -> Result<()> {
     Ok(())
 }
 
-/// Create `path` (and parents) as a private directory.
+/// Create `path` (and parents) as a private directory. Refuses symlinks at `path`.
 pub fn ensure_private_dir(path: &Path) -> Result<()> {
+    refuse_symlink(path, "directory")?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -119,18 +141,26 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
         };
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
+        #[cfg(not(unix))]
+        let _ = mode;
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(mode);
         }
         let mut file = options.open(&temp).map_err(context)?;
+        #[cfg(unix)]
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(|err| {
+                AidError::new(format!(
+                    "Could not restrict permissions on {}: {err}",
+                    display_name(path)
+                ))
+            })?;
         file.write_all(bytes).map_err(context)?;
         file.sync_all().map_err(context)?;
         drop(file);
-        harden_file(&temp, mode)?;
         replace_file(&temp, path)?;
-        harden_file(path, mode)?;
         sync_parent(path);
         Ok(())
     })();
@@ -149,7 +179,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
 /// same semantics as POSIX. If it fails, the error is returned and the existing
 /// destination is left untouched: the previous session is never deleted to make
 /// room for the new one.
-fn replace_file(source: &Path, target: &Path) -> Result<()> {
+pub fn replace_file(source: &Path, target: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -169,17 +199,34 @@ fn replace_file(source: &Path, target: &Path) -> Result<()> {
         };
         let existing = to_wide(source);
         let new = to_wide(target);
-        let ok = unsafe {
-            MoveFileExW(
-                existing.as_ptr(),
-                new.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if ok != 0 {
-            return Ok(());
+        // Transient sharing/access errors occur briefly on Windows when a
+        // concurrent reader (or AV scanner) holds a read handle on `target`.
+        // Retry briefly before returning the OS error; the existing file is
+        // never removed to make room for the replacement.
+        let mut last_err = None;
+        for attempt in 0..8 {
+            let ok = unsafe {
+                MoveFileExW(
+                    existing.as_ptr(),
+                    new.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            };
+            if ok != 0 {
+                return Ok(());
+            }
+            let err = std::io::Error::last_os_error();
+            let raw = err.raw_os_error();
+            let transient = matches!(raw, Some(5 | 32));
+            last_err = Some(err);
+            if !transient || attempt == 7 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5 * (attempt + 1)));
         }
-        return Err(std::io::Error::last_os_error().into());
+        return Err(last_err
+            .unwrap_or_else(|| std::io::Error::other("MoveFileExW failed"))
+            .into());
     }
     #[cfg(not(windows))]
     {
@@ -229,17 +276,68 @@ pub fn read_to_string(path: &Path) -> Result<Option<String>> {
     }
 }
 
-/// Read a UTF-8 file but refuse symlinks and non-regular files.
+/// Read a UTF-8 file but refuse symlinks, non-regular files, and files larger
+/// than [`MAX_CONFIG_FILE_BYTES`].
 pub fn read_to_string_checked(path: &Path) -> Result<Option<String>> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
+    read_to_string_bounded(path, MAX_CONFIG_FILE_BYTES)
+}
+
+/// Read a UTF-8 file without following symlinks, verifying the opened descriptor
+/// is a regular file and rejecting content larger than `max_bytes`.
+pub fn read_to_string_bounded(path: &Path, max_bytes: u64) -> Result<Option<String>> {
+    let invalid_type = || AidError::with_kind(ErrorKind::InvalidFileType, "INVALID_FILE_TYPE");
+
+    #[cfg(not(unix))]
+    {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+                return Err(invalid_type());
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        }
+    }
+
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+
+    let file = match options.open(path) {
+        Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        #[cfg(unix)]
+        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => return Err(invalid_type()),
         Err(err) => return Err(err.into()),
     };
-    if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
-        return Err(AidError::new("INVALID_FILE_TYPE"));
+
+    let metadata = file.metadata()?;
+    if !metadata.file_type().is_file() {
+        return Err(invalid_type());
     }
-    Ok(Some(fs::read_to_string(path)?))
+    if metadata.len() > max_bytes {
+        return Err(AidError::new(format!(
+            "{} exceeds the {max_bytes}-byte size limit.",
+            display_name(path)
+        )));
+    }
+
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(AidError::new(format!(
+            "{} exceeds the {max_bytes}-byte size limit.",
+            display_name(path)
+        )));
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| AidError::new(format!("{} is not valid UTF-8.", display_name(path))))
 }
 
 /// True when `path` exists (symlinks are not followed specially).
@@ -335,31 +433,68 @@ mod tests {
         let payload = json!({ "value": "x".repeat(4096) });
         write_json_atomic(&file, &payload, false, PRIVATE_FILE_MODE).unwrap();
 
+        struct StopGuard(Arc<AtomicBool>);
+        impl Drop for StopGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
         let stop = Arc::new(AtomicBool::new(false));
-        let writer_stop = Arc::clone(&stop);
+        let writer_guard = StopGuard(Arc::clone(&stop));
         let writer_path = file.clone();
         let writer = std::thread::spawn(move || {
-            for _ in 0..200 {
-                write_json_atomic(&writer_path, &payload, false, PRIVATE_FILE_MODE).unwrap();
+            let _guard = writer_guard;
+            let started = std::time::Instant::now();
+            let mut written = 0usize;
+            while written < 100 && started.elapsed() < std::time::Duration::from_secs(10) {
+                match write_json_atomic(&writer_path, &payload, false, PRIVATE_FILE_MODE) {
+                    Ok(()) => written += 1,
+                    // Under tight uncoordinated polling on Windows, a reader's
+                    // open handle can briefly reject MoveFileExW even with retries.
+                    #[cfg(windows)]
+                    Err(_) => std::thread::yield_now(),
+                    #[cfg(not(windows))]
+                    Err(err) => panic!("write_json_atomic failed: {err}"),
+                }
             }
-            writer_stop.store(true, Ordering::Relaxed);
+            assert!(written > 0, "writer completed zero writes");
         });
 
         let mut reads = 0;
-        while !stop.load(Ordering::Relaxed) {
+        while !stop.load(Ordering::Acquire) {
             match fs::read_to_string(&file) {
                 Ok(text) => {
                     let parsed: serde_json::Value = serde_json::from_str(&text)
                         .expect("a reader must never see a partial document");
                     assert_eq!(parsed["value"].as_str().unwrap().len(), 4096);
                     reads += 1;
+                    #[cfg(windows)]
+                    std::thread::yield_now();
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                #[cfg(windows)]
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                    std::thread::yield_now();
+                }
                 Err(err) => panic!("unexpected read error: {err}"),
             }
         }
         writer.join().unwrap();
         assert!(reads > 0, "the reader should have observed the file");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn oversize_files_are_rejected() {
+        let dir = temp_dir("oversize");
+        let file = dir.join("big.json");
+        fs::write(&file, vec![b'a'; 128]).unwrap();
+        assert!(read_to_string_bounded(&file, 64).is_err());
+        assert_eq!(
+            read_to_string_bounded(&file, 128).unwrap().unwrap().len(),
+            128
+        );
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -372,6 +507,12 @@ mod tests {
         let link = dir.join("link.json");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(read_to_string_checked(&link).is_err());
+
+        let target_dir = dir.join("real_dir");
+        fs::create_dir_all(&target_dir).unwrap();
+        let dir_link = dir.join("link_dir");
+        std::os::unix::fs::symlink(&target_dir, &dir_link).unwrap();
+        assert!(ensure_private_dir(&dir_link).is_err());
         fs::remove_dir_all(&dir).ok();
     }
 

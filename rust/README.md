@@ -8,7 +8,7 @@ files, same OAuth flow, no Node.js runtime.
   argument, exactly like v1).
 - **Location:** all code lives in `rust/` on `master`. The Node.js v1 CLI was
   discontinued and its source removed.
-- **Version:** `ace-id 2.0.2`.
+- **Version:** `ace-id 2.1.0`.
 
 ## Install
 
@@ -29,10 +29,23 @@ scoop install aid
 ### npm
 
 ```sh
-npm install -g ace-id-cli
+npm install -g @tab-gl/aid-cli
 ```
 
-Bundles the binaries for Linux, macOS, Windows and Android (Termux).
+To install a release candidate:
+
+```sh
+npm install -g @tab-gl/aid-cli@next
+```
+
+### Cargo
+
+```sh
+cargo install aid-cli --locked
+```
+
+Bundles the binaries for Linux, macOS, Windows and Android (Termux) in the npm
+package.
 
 ### Prebuilt binary
 
@@ -43,8 +56,8 @@ against `SHA256SUMS`, and put `aid` on your `PATH`.
 
 ```sh
 mkdir -p "$HOME/.local/bin"
-curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.0.2/aid-x86_64-unknown-linux-gnu
-curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.0.2/SHA256SUMS
+curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.1.0/aid-x86_64-unknown-linux-gnu
+curl -fLO https://github.com/tab-gl/aid-cli/releases/download/v2.1.0/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 install -m 0755 aid-x86_64-unknown-linux-gnu "$HOME/.local/bin/aid"
 export PATH="$HOME/.local/bin:$PATH"
@@ -53,9 +66,10 @@ aid --version
 
 #### Windows (PowerShell)
 
-Download `aid-x86_64-pc-windows-msvc.exe` and `SHA256SUMS` from the release.
-Verify the checksum with a SHA-256 utility, then place `aid-x86_64-pc-windows-msvc.exe`
-in a directory on your `PATH` and rename it to `aid.exe`.
+Download `aid-x86_64-pc-windows-msvc.exe` (or `aid-aarch64-pc-windows-msvc.exe`
+for Windows on ARM64) and `SHA256SUMS` from the release. Verify the checksum
+with `Get-FileHash`, then place the binary on your `PATH` and rename it to
+`aid.exe`.
 
 #### macOS
 
@@ -74,7 +88,7 @@ Install Termux, then run:
 ```sh
 pkg update
 pkg install curl coreutils
-curl -fL https://github.com/tab-gl/aid-cli/releases/download/v2.0.2/aid-aarch64-linux-android -o "$PREFIX/bin/aid"
+curl -fL https://github.com/tab-gl/aid-cli/releases/download/v2.1.0/aid-aarch64-linux-android -o "$PREFIX/bin/aid"
 chmod 755 "$PREFIX/bin/aid"
 aid --version
 ```
@@ -99,29 +113,31 @@ export PATH="$HOME/.local/bin:$PATH"
 aid --version
 ```
 
-Requires a stable Rust toolchain (1.75 or newer). No Node.js is needed at build or
+Requires a stable Rust toolchain (1.88 or newer). No Node.js is needed at build or
 run time.
 
 ### Supported platforms
 
 | Platform / target | Build and CI status |
 | --- | --- |
-| `x86_64-unknown-linux-gnu` | Built, executed and smoke-tested natively |
-| `aarch64-unknown-linux-gnu` | Built and smoke-tested natively on ARM64 Linux |
-| `x86_64-pc-windows-msvc` | Built and smoke-tested natively on Windows |
-| `aarch64-apple-darwin` | Built and smoke-tested natively on Apple Silicon |
-| `x86_64-apple-darwin` | Built and smoke-tested natively on Intel macOS |
-| `aarch64-linux-android` | Cross-compiled with Android NDK; device testing pending |
-| `armv7-linux-androideabi` | Cross-compiled with Android NDK; device testing pending |
-| `x86_64-linux-android` | Cross-compiled with Android NDK; emulator testing pending |
+| `x86_64-unknown-linux-gnu` | Built, full test suite, and smoke-tested natively |
+| `aarch64-unknown-linux-gnu` | Built, core test suite, and smoke-tested natively on ARM64 Linux |
+| `armv7-unknown-linux-gnueabihf` | Cross-compiled; ELF-checked in CI |
+| `x86_64-pc-windows-msvc` | Built, full test suite, and smoke-tested natively on Windows |
+| `aarch64-pc-windows-msvc` | Built, core test suite, and smoke-tested natively on Windows ARM64 |
+| `aarch64-apple-darwin` | Built, full test suite, and smoke-tested natively on Apple Silicon |
+| `x86_64-apple-darwin` | Built, full test suite, and smoke-tested natively on Intel macOS |
+| `aarch64-linux-android` | Cross-compiled with Android NDK; ELF-checked in CI (device testing pending) |
+| `armv7-linux-androideabi` | Cross-compiled with Android NDK; ELF-checked in CI (device testing pending) |
+| `x86_64-linux-android` | Cross-compiled with Android NDK; ELF-checked in CI (emulator testing pending) |
 
 A green native CI smoke test means the binary compiled and executed
 (`--version`, `--help`, `logout`) on that platform. Android binaries are
 cross-compiled and inspected as ELF files in CI, but are not executed on a
 physical Android device by GitHub Actions. OAuth browser hand-off, file permissions
-and device-specific behavior must be verified on-device. The Windows-specific
-code paths (`APPDATA`, `explorer.exe`, `tasklist` liveness probe, `.cmd`
-package managers) are implemented but only covered by compilation and CI smoke tests.
+and device-specific behavior must be verified on-device. The Windows builds run
+native unit and integration tests (including `LockFileEx`, `APPDATA`, and process
+timeout handling) and smoke tests in CI.
 
 ## Quick start
 
@@ -145,6 +161,12 @@ aid login
 aid logout
 aid whoami [--json]
 aid test-auth [--json]
+aid doctor [--verbose] [--json] [--offline] [--fix] [--check <category>]
+aid sdk <status|install|upgrade|repair> [options]
+aid config <show|validate|path> [--json]
+aid cache <status|clean> [options]
+aid upgrade [--check] [--version <x.y.z>] [--yes] [--offline] [--json]
+aid completions <bash|zsh|fish|powershell>
 aid apps list [--search <text>] [--limit <n>] [--json]
 aid apps create --name <name> [--description <text>]
 aid apps get <id> [--json]
@@ -156,7 +178,7 @@ aid clients get <client_id> [--json]
 aid clients delete <client_id>
 aid clients rotate-secret <client_id>
 aid link <app_id> [--client <client_id>] [--force]
-aid sync [<app_id>] [--dry-run]
+aid sync [<app_id>] [--dry-run] [--json]
 aid version
 aid help
 ```
@@ -235,8 +257,8 @@ Please report vulnerabilities privately rather than in a public issue.
 
 ## Changelog
 
-[`CHANGELOG.md`](CHANGELOG.md).
+[`CHANGELOG.md`](../CHANGELOG.md).
 
 ## License
 
-MIT — see [`../LICENSE`](../LICENSE).
+MIT — see [`LICENSE`](LICENSE).

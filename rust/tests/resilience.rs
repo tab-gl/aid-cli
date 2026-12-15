@@ -36,7 +36,7 @@ fn write_lock(env: &Env, contents: &str) {
 
 #[test]
 fn redirect_chains_are_followed_within_the_budget() {
-    use ace_id_cli::http::Request;
+    use aid_cli::http::Request;
 
     let server = MockServer::start(vec![
         Route::json("GET", "/r1", 302, "").header("location", "/r2"),
@@ -58,7 +58,7 @@ fn redirect_chains_are_followed_within_the_budget() {
 
 #[test]
 fn redirect_budget_is_enforced() {
-    use ace_id_cli::http::{HttpError, Request};
+    use aid_cli::http::{HttpError, Request};
 
     let server = MockServer::start(vec![
         Route::json("GET", "/r1", 302, "").header("location", "/r2"),
@@ -86,7 +86,7 @@ fn redirect_budget_is_enforced() {
 
 #[test]
 fn credentials_are_not_forwarded_across_a_redirect() {
-    use ace_id_cli::http::Request;
+    use aid_cli::http::Request;
 
     let server = MockServer::start(vec![
         Route::json("GET", "/moved", 302, "").header("location", "/target"),
@@ -118,7 +118,7 @@ fn credentials_are_not_forwarded_across_a_redirect() {
 
 #[test]
 fn same_origin_redirect_keeps_ordinary_headers_and_drops_credentials() {
-    use ace_id_cli::http::Request;
+    use aid_cli::http::Request;
 
     let server = MockServer::start(vec![
         Route::json("GET", "/moved", 302, "").header("location", "/target"),
@@ -145,7 +145,7 @@ fn same_origin_redirect_keeps_ordinary_headers_and_drops_credentials() {
 
 #[test]
 fn cross_origin_redirect_forwards_only_allowlisted_headers() {
-    use ace_id_cli::http::Request;
+    use aid_cli::http::Request;
 
     // A different port is a different origin.
     let other = MockServer::start(vec![Route::json("GET", "/landed", 200, r#"{"ok":true}"#)]);
@@ -189,7 +189,7 @@ fn cross_origin_redirect_forwards_only_allowlisted_headers() {
 
 #[test]
 fn post_redirects_301_302_303_become_a_bodyless_get() {
-    use ace_id_cli::http::Request;
+    use aid_cli::http::Request;
 
     let server = MockServer::start(vec![
         Route::json("POST", "/a", 301, "").header("location", "/a-target"),
@@ -224,7 +224,7 @@ fn post_redirects_301_302_303_become_a_bodyless_get() {
 
 #[test]
 fn post_redirects_307_and_308_keep_method_and_body_on_the_same_origin() {
-    use ace_id_cli::http::Request;
+    use aid_cli::http::Request;
 
     let server = MockServer::start(vec![
         Route::json("POST", "/a", 307, "").header("location", "/a-target"),
@@ -259,7 +259,7 @@ fn post_redirects_307_and_308_keep_method_and_body_on_the_same_origin() {
 
 #[test]
 fn a_307_body_is_never_resent_to_another_origin() {
-    use ace_id_cli::http::{HttpError, Request};
+    use aid_cli::http::{HttpError, Request};
 
     let other = MockServer::start(vec![Route::json("POST", "/landed", 200, "{}")]);
     let origin = MockServer::start(vec![Route::json("POST", "/start", 307, "")
@@ -285,7 +285,7 @@ fn a_307_body_is_never_resent_to_another_origin() {
 
 #[test]
 fn redirect_loops_stop_at_the_budget() {
-    use ace_id_cli::http::{HttpError, Request};
+    use aid_cli::http::{HttpError, Request};
 
     let server = MockServer::start(vec![
         Route::json("GET", "/loop", 302, "").header("location", "/loop")
@@ -308,7 +308,7 @@ fn redirect_loops_stop_at_the_budget() {
 
 #[test]
 fn redirect_without_location_is_an_error() {
-    use ace_id_cli::http::{HttpError, Request};
+    use aid_cli::http::{HttpError, Request};
 
     let server = MockServer::start(vec![Route::json("GET", "/nowhere", 302, "")]);
 
@@ -327,7 +327,7 @@ fn redirect_without_location_is_an_error() {
 
 #[test]
 fn redirect_to_a_url_with_embedded_credentials_is_refused() {
-    use ace_id_cli::http::{HttpError, Request};
+    use aid_cli::http::{HttpError, Request};
 
     let server = MockServer::start(vec![Route::json("GET", "/start", 302, "")
         .header("location", "http://user:pass@127.0.0.1:1/target")]);
@@ -348,7 +348,7 @@ fn redirect_to_a_url_with_embedded_credentials_is_refused() {
 
 #[test]
 fn non_redirect_3xx_responses_are_returned_not_followed() {
-    use ace_id_cli::http::Request;
+    use aid_cli::http::Request;
 
     let server = MockServer::start(vec![
         Route::json("GET", "/not-modified", 304, ""),
@@ -380,7 +380,7 @@ fn non_redirect_3xx_responses_are_returned_not_followed() {
 
 #[test]
 fn redirects_to_untrusted_plain_http_hosts_are_refused() {
-    use ace_id_cli::http::redirect_target;
+    use aid_cli::http::redirect_target;
 
     assert!(redirect_target("http://127.0.0.1:9/a", "http://example.com/b").is_err());
     assert!(redirect_target("https://api.example.com/a", "http://api.example.com/b").is_err());
@@ -389,7 +389,7 @@ fn redirects_to_untrusted_plain_http_hosts_are_refused() {
 
 #[test]
 fn stale_entity_headers_are_removed_with_the_body() {
-    use ace_id_cli::http::Request;
+    use aid_cli::http::Request;
 
     let server = MockServer::start(vec![
         Route::json("POST", "/a", 302, "").header("location", "/a-target"),
@@ -433,7 +433,7 @@ fn stale_entity_headers_are_removed_with_the_body() {
 
 #[test]
 fn a_300_response_body_reaches_the_caller() {
-    use ace_id_cli::http::Request;
+    use aid_cli::http::Request;
 
     let server = MockServer::start(vec![Route::json(
         "GET",
@@ -656,7 +656,7 @@ fn authenticated_proxies_are_reported_not_silently_ignored() {
     // fail loudly instead of appearing to work. Credentials from the proxy URL
     // are sent to that proxy on plain-HTTP requests, never invented, and never
     // leaked into the error text.
-    use ace_id_cli::http::Request;
+    use aid_cli::http::Request;
 
     let _guard = PROXY_ENV_LOCK
         .lock()
@@ -730,7 +730,7 @@ fn no_proxy_excludes_hosts_from_proxy_selection() {
         ("", "http://127.0.0.1:9000/me", false),
     ] {
         std::env::set_var("NO_PROXY", no_proxy);
-        let selected = ace_id_cli::http::proxy_from_env(url).is_some();
+        let selected = aid_cli::http::proxy_from_env(url).is_some();
         assert_eq!(
             selected,
             expected,

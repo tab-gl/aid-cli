@@ -11,7 +11,8 @@ use serde_json::Value;
 use crate::config::storage;
 use crate::error::{AidError, Result};
 
-pub const SDK_PACKAGE: &str = "ace-id-sdk";
+pub const SDK_PACKAGE: &str = "ace-id";
+pub const LEGACY_SDK_PACKAGE: &str = "ace-id-sdk";
 pub const ANDROID_SDK_PACKAGE: &str = "ace-id-sdk-android";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,12 +80,14 @@ pub fn detect_project_in(root: &Path) -> Result<Project> {
             .unwrap_or(false)
     };
 
-    let package_manager = Some(detect_package_manager(&has));
+    let package_manager = Some(detect_package_manager(&has, package.as_ref()));
 
     if dependency("next")
         || has("next.config.js")
         || has("next.config.mjs")
         || has("next.config.ts")
+        || has("next.config.cjs")
+        || has("next.config.mts")
     {
         return Ok(Project {
             kind: "next".to_string(),
@@ -101,6 +104,8 @@ pub fn detect_project_in(root: &Path) -> Result<Project> {
         || has("vite.config.js")
         || has("vite.config.mjs")
         || has("vite.config.ts")
+        || has("vite.config.cjs")
+        || has("vite.config.mts")
     {
         return Ok(Project {
             kind: "vite".to_string(),
@@ -141,7 +146,8 @@ pub fn detect_project_in(root: &Path) -> Result<Project> {
     })
 }
 
-fn has_dependency_entry(package: &Value, name: &str) -> bool {
+/// True when `package.json` declares `name` in any standard dependency section.
+pub fn has_dependency_entry(package: &Value, name: &str) -> bool {
     ["dependencies", "devDependencies", "peerDependencies"]
         .iter()
         .any(|section| {
@@ -153,13 +159,25 @@ fn has_dependency_entry(package: &Value, name: &str) -> bool {
         })
 }
 
-fn detect_package_manager(has: &dyn Fn(&str) -> bool) -> String {
+fn detect_package_manager(has: &dyn Fn(&str) -> bool, package: Option<&Value>) -> String {
     if has("pnpm-lock.yaml") {
         "pnpm".to_string()
     } else if has("yarn.lock") {
         "yarn".to_string()
     } else if has("bun.lockb") || has("bun.lock") {
         "bun".to_string()
+    } else if has("package-lock.json") {
+        "npm".to_string()
+    } else if let Some(raw) = package
+        .and_then(|pkg| pkg.get("packageManager"))
+        .and_then(Value::as_str)
+    {
+        let manager = raw.split('@').next().unwrap_or("").trim();
+        if matches!(manager, "pnpm" | "yarn" | "bun" | "npm") {
+            manager.to_string()
+        } else {
+            "npm".to_string()
+        }
     } else {
         "npm".to_string()
     }
@@ -324,17 +342,29 @@ pub fn declared_dependency_version(root: &Path, name: &str) -> Option<String> {
     None
 }
 
-/// Version of the SDK installed under `node_modules`, when present.
+/// Version of the SDK installed under `node_modules`, rejecting any package
+/// name that attempts path traversal outside `node_modules`.
 pub fn installed_sdk_version(root: &Path, sdk: &str) -> Option<String> {
-    if sdk.is_empty() {
+    if sdk.is_empty() || sdk.contains('\\') {
         return None;
     }
-    let mut path = root.join("node_modules");
-    for segment in sdk.split('/') {
+    let segments: Vec<&str> = sdk.split('/').collect();
+    if segments.is_empty()
+        || segments.len() > 2
+        || segments
+            .iter()
+            .any(|seg| seg.is_empty() || *seg == "." || *seg == "..")
+    {
+        return None;
+    }
+    let node_modules = root.join("node_modules");
+    let mut path = node_modules.clone();
+    for segment in segments {
         path = path.join(segment);
     }
     path = path.join("package.json");
-    let raw = storage::read_to_string(&path).ok().flatten()?;
+    let safe = crate::config::paths::ensure_within(&node_modules, &path).ok()?;
+    let raw = storage::read_to_string_checked(&safe).ok().flatten()?;
     let value: Value = serde_json::from_str(&raw).ok()?;
     value
         .get("version")
@@ -476,13 +506,30 @@ mod tests {
     fn installed_version_reads_node_modules() {
         let dir = fixture("installed");
         write(
-            &dir.join("node_modules/ace-id-sdk/package.json"),
+            &dir.join("node_modules/ace-id/package.json"),
             r#"{"version":"1.2.3"}"#,
         );
         assert_eq!(
             installed_sdk_version(&dir, SDK_PACKAGE).as_deref(),
             Some("1.2.3")
         );
+        assert_eq!(installed_sdk_version(&dir, "../../etc"), None);
+        assert_eq!(installed_sdk_version(&dir, "@scope/../other"), None);
+        assert_eq!(installed_sdk_version(&dir, "..\\secret"), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn detects_corepack_package_manager_and_cjs_config() {
+        let dir = fixture("corepack");
+        write(
+            &dir.join("package.json"),
+            r#"{"packageManager":"yarn@4.1.0"}"#,
+        );
+        write(&dir.join("next.config.cjs"), "module.exports = {};");
+        let project = detect_project_in(&dir).unwrap();
+        assert_eq!(project.kind, "next");
+        assert_eq!(project.package_manager.as_deref(), Some("yarn"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

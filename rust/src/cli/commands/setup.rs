@@ -19,14 +19,14 @@ use crate::project::{
     declared_dependency_version, detect_project, installed_sdk_version, project_name, SdkMode,
 };
 use crate::sdk::{
-    install_for_project, sha256_file, verify_android_artifact, ANDROID_SDK_ASSET, ANDROID_SDK_DIR,
+    install_for_project, verify_android_artifact, ANDROID_SDK_ASSET, ANDROID_SDK_DIR,
     STATUS_INSTALL_FAILED, STATUS_NOT_APPLICABLE, STATUS_SKIPPED,
 };
 use crate::terminal::output::show_banner;
-use crate::terminal::{confirm, dim, fields, heading, is_interactive, prompt, success, warn};
+use crate::terminal::{confirm, dim, fields, heading, is_interactive, success, warn};
 
 pub const USAGE: &str = "Usage: aid setup [--interactive] [--name <name>] [--redirect <uri>] \
-[--scope <scope>...] [--force]";
+[--scope <scope>...] [--recover] [--force]";
 
 const OPTIONS: [args::Opt; 7] = [
     value("name", Some('n')),
@@ -92,6 +92,10 @@ impl StepProgress {
 }
 
 pub fn run(argv: &[String]) -> Result<()> {
+    if argv.len() == 1 && matches!(argv[0].as_str(), "--help" | "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
     let config = Config::from_env()?;
     let parsed = args::parse(argv, &OPTIONS).map_err(|_| AidError::new(USAGE))?;
     if !parsed.positionals().is_empty() {
@@ -429,6 +433,7 @@ pub fn run(argv: &[String]) -> Result<()> {
         }
     }
     progress.complete(6, "Project configuration saved");
+    crate::config::projects::register_best_effort(&root, &document);
 
     success("Ace ID project configured.");
     let mut rows: Vec<(&str, Option<String>)> = vec![
@@ -463,18 +468,75 @@ pub struct Settings {
 }
 
 fn collect_wizard_values(defaults: &Settings) -> Result<Settings> {
-    let name = prompt("Project name", &defaults.name)?;
-    let redirect = prompt("Redirect URI", &defaults.redirect)?;
-    let scopes = prompt("Scopes (space-separated)", &defaults.scopes.join(" "))?;
-    if name.trim().is_empty() {
-        return Err(AidError::new("Project name cannot be empty."));
+    use crate::terminal::{prompt_step, step_banner, StepInput};
+
+    let mut name = defaults.name.clone();
+    let mut redirect = defaults.redirect.clone();
+    let mut scopes = defaults.scopes.join(" ");
+    let mut step: usize = 0;
+
+    println!(
+        "\n  {}\n",
+        dim("Tip: press Enter to keep defaults, type `back` to go back, or `cancel` to abort.")
+    );
+    loop {
+        match step {
+            0 => {
+                step_banner(1, 3, "Project name");
+                match prompt_step("Project name", &name, false)? {
+                    StepInput::Value(v) if !v.trim().is_empty() => {
+                        name = v.trim().to_string();
+                        step = 1;
+                    }
+                    StepInput::Value(_) => warn("Project name cannot be empty."),
+                    StepInput::Back => {}
+                    StepInput::Cancel => {
+                        return Err(AidError::with_kind(
+                            crate::error::ErrorKind::Cancelled,
+                            "Setup cancelled.",
+                        ));
+                    }
+                }
+            }
+            1 => {
+                step_banner(2, 3, "Redirect URI");
+                match prompt_step("Redirect URI", &redirect, true)? {
+                    StepInput::Value(v) if !v.trim().is_empty() => {
+                        redirect = v.trim().to_string();
+                        step = 2;
+                    }
+                    StepInput::Value(_) => warn("Redirect URI cannot be empty."),
+                    StepInput::Back => step = 0,
+                    StepInput::Cancel => {
+                        return Err(AidError::with_kind(
+                            crate::error::ErrorKind::Cancelled,
+                            "Setup cancelled.",
+                        ));
+                    }
+                }
+            }
+            _ => {
+                step_banner(3, 3, "OAuth scopes");
+                match prompt_step("Scopes (space-separated)", &scopes, true)? {
+                    StepInput::Value(v) => {
+                        scopes = v;
+                        break;
+                    }
+                    StepInput::Back => step = 1,
+                    StepInput::Cancel => {
+                        return Err(AidError::with_kind(
+                            crate::error::ErrorKind::Cancelled,
+                            "Setup cancelled.",
+                        ));
+                    }
+                }
+            }
+        }
     }
-    if redirect.trim().is_empty() {
-        return Err(AidError::new("Redirect URI cannot be empty."));
-    }
+
     Ok(Settings {
-        name: name.trim().to_string(),
-        redirect: redirect.trim().to_string(),
+        name,
+        redirect,
         scopes: normalize_scopes(&scopes),
     })
 }
@@ -502,6 +564,17 @@ fn finish_failed_setup(
     if failures.is_empty() {
         remove_recovery(recovery_path);
     } else {
+        if let Ok(Some(mut recovery)) = project_config::read(recovery_path, RECOVERY_FILE) {
+            recovery.insert(
+                "stage".to_string(),
+                Value::String("cleanup-required".to_string()),
+            );
+            recovery.insert(
+                "updated_at".to_string(),
+                Value::String(crate::util::now_iso8601()),
+            );
+            let _ = project_config::write(recovery_path, &recovery);
+        }
         warn("Setup cleanup is incomplete. Run aid setup --recover to retry removal of the created resources.");
     }
     err
@@ -653,29 +726,50 @@ fn inspect_existing_setup(config: &Config, root: &Path, config_path: &Path) -> R
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("{ANDROID_SDK_DIR}/{ANDROID_SDK_ASSET}"));
-            let resolved = match crate::config::paths::ensure_within(root, Path::new(&sdk_path)) {
-                Ok(path) => path,
-                Err(_) => root.join(ANDROID_SDK_DIR).join(ANDROID_SDK_ASSET),
-            };
-            let present = resolved.is_file();
-            let verified = present && verify_android_artifact(&resolved).unwrap_or(false);
-            let detail = if !present {
-                "missing".to_string()
-            } else if verified {
-                "1.1 (verified)".to_string()
-            } else {
-                "1.1 (checksum differs)".to_string()
-            };
-            println!("  {}  Android artifact: {detail}", dim("SDK VERSION"));
-            if !present {
-                issues.push("The configured Android SDK artifact is missing.".to_string());
-            } else if !verified {
-                issues.push(
-                    "The installed Android SDK artifact does not match the pinned 1.1 checksum."
-                        .to_string(),
-                );
+            match crate::config::paths::ensure_within(root, Path::new(&sdk_path)) {
+                Err(_) => {
+                    println!("  {}  Android artifact: invalid path", dim("SDK VERSION"));
+                    issues.push(format!(
+                        "Configured sdk_path `{sdk_path}` escapes the project directory."
+                    ));
+                }
+                Ok(resolved) => match std::fs::symlink_metadata(&resolved) {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        println!("  {}  Android artifact: missing", dim("SDK VERSION"));
+                        issues.push("The configured Android SDK artifact is missing.".to_string());
+                    }
+                    Err(err) => {
+                        println!("  {}  Android artifact: unreadable", dim("SDK VERSION"));
+                        issues.push(format!("Could not read the Android SDK artifact: {err}"));
+                    }
+                    Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+                        println!("  {}  Android artifact: invalid type", dim("SDK VERSION"));
+                        issues.push(
+                            "The configured Android SDK artifact is a symlink or not a regular file."
+                                .to_string(),
+                        );
+                    }
+                    Ok(_) => match verify_android_artifact(&resolved) {
+                        Ok(true) => {
+                            println!("  {}  Android artifact: 1.1 (verified)", dim("SDK VERSION"));
+                        }
+                        Ok(false) => {
+                            println!(
+                                "  {}  Android artifact: 1.1 (checksum differs)",
+                                dim("SDK VERSION")
+                            );
+                            issues.push(
+                                "The installed Android SDK artifact does not match the pinned 1.1 checksum."
+                                    .to_string(),
+                            );
+                        }
+                        Err(err) => {
+                            println!("  {}  Android artifact: unreadable", dim("SDK VERSION"));
+                            issues.push(format!("Could not read the Android SDK artifact: {err}"));
+                        }
+                    },
+                },
             }
-            let _ = sha256_file;
         }
         SdkMode::Manual => {}
     }
@@ -734,8 +828,8 @@ fn inspect_existing_setup(config: &Config, root: &Path, config_path: &Path) -> R
         issue.contains("is not declared") || issue.contains("does not satisfy declared range")
     }) {
         println!(
-            "  • Install the existing SDK dependency with {manager} add {}.",
-            project.sdk
+            "  • Install the existing SDK dependency with {}.",
+            crate::sdk::install::format_install_command(&manager, &project.sdk)
         );
     }
     if issues
@@ -762,10 +856,10 @@ fn inspect_existing_setup(config: &Config, root: &Path, config_path: &Path) -> R
         println!("  • Confirm AIDC_ISSUER is set to the issuer that owns this project before syncing or relinking.");
     }
     if issues.iter().any(|issue| {
-        issue.contains("Android SDK artifact is missing") || issue.contains("checksum differs")
+        issue.contains("Android SDK artifact is missing") || issue.contains("checksum")
     }) {
         println!(
-            "  • Reinstall the pinned Android SDK artifact after confirming the target project."
+            "  • Reinstall the pinned Android SDK artifact with `aid sdk repair` after confirming the target project."
         );
     }
     if !issues.iter().any(|issue| {
@@ -783,45 +877,9 @@ fn inspect_existing_setup(config: &Config, root: &Path, config_path: &Path) -> R
     Ok(())
 }
 
-/// v1's semver range check for `^x.y.z`, `~x.y.z` and exact versions.
+/// Semver range compatibility check delegated to [`crate::sdk::semver::range_compatibility`].
 pub fn sdk_range_compatibility(range: &str, version: &str) -> Option<bool> {
-    let (operator, expected) = parse_semver(range)?;
-    let (_, actual) = parse_semver(version)?;
-    Some(match operator.as_str() {
-        "^" => {
-            if expected.0 > 0 {
-                actual.0 == expected.0
-            } else if expected.1 > 0 {
-                actual.0 == 0 && actual.1 == expected.1
-            } else {
-                actual.0 == 0 && actual.1 == 0 && actual.2 == expected.2
-            }
-        }
-        "~" => actual.0 == expected.0 && actual.1 == expected.1,
-        _ => actual == expected,
-    })
-}
-
-fn parse_semver(value: &str) -> Option<(String, (u64, u64, u64))> {
-    let trimmed = value.trim();
-    let (operator, rest) = if let Some(rest) = trimmed.strip_prefix('^') {
-        ("^".to_string(), rest)
-    } else if let Some(rest) = trimmed.strip_prefix('~') {
-        ("~".to_string(), rest)
-    } else if let Some(rest) = trimmed.strip_prefix('=') {
-        (String::new(), rest)
-    } else {
-        (String::new(), trimmed)
-    };
-    let rest = rest.strip_prefix('v').unwrap_or(rest);
-    let mut parts = rest.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next()?.parse::<u64>().ok()?;
-    let patch = parts.next()?.parse::<u64>().ok()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((operator, (major, minor, patch)))
+    crate::sdk::semver::range_compatibility(range, version)
 }
 
 fn recover_setup(
@@ -830,12 +888,18 @@ fn recover_setup(
     recovery_path: &Path,
     force: bool,
 ) -> Result<()> {
-    let raw = match storage::read_to_string(recovery_path)? {
-        Some(raw) => raw,
-        None => {
+    let raw = match storage::read_to_string_checked(recovery_path) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => {
             println!("No interrupted setup recovery record found.");
             return Ok(());
         }
+        Err(err) if err.kind() == crate::error::ErrorKind::InvalidFileType => {
+            return Err(AidError::new(format!(
+                "{RECOVERY_FILE} must be a regular file, not a symlink."
+            )));
+        }
+        Err(err) => return Err(err),
     };
     let recovery: Value = serde_json::from_str(&raw).map_err(|_| {
         AidError::new(format!(
@@ -961,7 +1025,8 @@ mod tests {
 
     #[test]
     fn unsupported_ranges_return_none() {
-        assert_eq!(sdk_range_compatibility(">=1.0.0", "1.0.0"), None);
+        assert_eq!(sdk_range_compatibility(">=1.0.0", "1.0.0"), Some(true));
+        assert_eq!(sdk_range_compatibility(">=1.0.0 <2.0.0", "1.0.0"), None);
         assert_eq!(sdk_range_compatibility("1.2", "1.2.0"), None);
     }
 

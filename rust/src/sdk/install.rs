@@ -17,11 +17,14 @@ use crate::api::errors::read_api_error;
 use crate::config::{paths, storage, Config};
 use crate::error::{AidError, Result};
 use crate::http::{HttpError, Request};
-use crate::project::{detect::read_package_json, Project, SdkMode};
+use crate::project::{
+    detect::{has_dependency_entry, installed_sdk_version, read_package_json},
+    Project, SdkMode,
+};
 use crate::sdk::verify::{sha256_bytes, ANDROID_SDK_SHA256};
 use crate::terminal::warn;
 
-pub const ANDROID_SDK_REPO: &str = "aceyash-dev/ace-id-sdk";
+pub const ANDROID_SDK_REPO: &str = "tab-gl/aid-sdk";
 /// Base URL for the SDK release metadata. Overridable so air-gapped installs and
 /// tests can point at a mirror; the pinned digest is still enforced.
 pub const SDK_RELEASE_BASE_ENV: &str = "AIDC_SDK_RELEASE_BASE";
@@ -41,18 +44,39 @@ pub fn has_dependency(root: &Path, name: &str) -> bool {
     read_package_json(root)
         .ok()
         .flatten()
-        .map(|package| {
-            ["dependencies", "devDependencies", "peerDependencies"]
-                .iter()
-                .any(|section| {
-                    package
-                        .get(*section)
-                        .and_then(Value::as_object)
-                        .map(|deps| deps.contains_key(name))
-                        .unwrap_or(false)
-                })
-        })
-        .unwrap_or(false)
+        .is_some_and(|package| has_dependency_entry(&package, name))
+}
+
+/// Run a package-manager subcommand inside `root` with the SDK install timeout
+/// and bounded output capture.
+pub fn run_package_command(root: &Path, executable: &str, args: &[String]) -> Result<()> {
+    let resolved = executable_for_platform(executable);
+    let mut command = Command::new(&resolved);
+    command.args(args).current_dir(root);
+    let timeout = sdk_install_timeout();
+    match run_bounded(&mut command, timeout) {
+        Ok(output) => {
+            if !output.stdout.trim().is_empty() {
+                println!("{}", output.stdout.trim());
+            }
+            if !output.stderr.trim().is_empty() {
+                eprintln!("{}", output.stderr.trim());
+            }
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(AidError::new(format!(
+                    "{resolved} exited with status {}",
+                    output.status.code().unwrap_or(1)
+                )))
+            }
+        }
+        Err(RunError::TimedOut) => Err(AidError::new(format!(
+            "{resolved} did not finish within {}s and was stopped.",
+            crate::util::js_seconds(timeout.as_millis() as u64)
+        ))),
+        Err(RunError::Io(err)) => Err(AidError::new(format!("Could not run {resolved}: {err}"))),
+    }
 }
 
 /// Install a JavaScript SDK with the detected package manager.
@@ -65,42 +89,17 @@ pub fn install_js_sdk(root: &Path, project: &Project) -> String {
         .clone()
         .unwrap_or_else(|| "npm".to_string());
     let (executable, args) = package_install_command(&manager, &project.sdk);
-    let executable = executable_for_platform(&executable);
-
-    let mut command = Command::new(&executable);
-    command.args(&args).current_dir(root);
-    let timeout = sdk_install_timeout();
-    match run_bounded(&mut command, timeout) {
-        Ok(output) => {
-            if !output.stdout.trim().is_empty() {
-                println!("{}", output.stdout.trim());
-            }
-            if !output.stderr.trim().is_empty() {
-                eprintln!("{}", output.stderr.trim());
-            }
-            if output.status.success() {
-                STATUS_INSTALLED.to_string()
+    match run_package_command(root, &executable, &args) {
+        Ok(()) => STATUS_INSTALLED.to_string(),
+        Err(err) => {
+            if err.message().contains("did not finish within") {
+                warn(&format!("SDK install was skipped: {}", err.message()));
             } else {
                 warn(&format!(
-                    "SDK install was skipped after an install error. {} exited with status {}",
-                    executable,
-                    output.status.code().unwrap_or(1)
+                    "SDK install was skipped after an install error. {}",
+                    err.message()
                 ));
-                STATUS_INSTALL_FAILED.to_string()
             }
-        }
-        Err(RunError::TimedOut) => {
-            warn(&format!(
-                "SDK install was skipped: {} did not finish within {}s and was stopped.",
-                executable,
-                timeout.as_secs()
-            ));
-            STATUS_INSTALL_FAILED.to_string()
-        }
-        Err(RunError::Io(err)) => {
-            warn(&format!(
-                "SDK install was skipped after an install error. {err}"
-            ));
             STATUS_INSTALL_FAILED.to_string()
         }
     }
@@ -211,14 +210,15 @@ fn collect_stream(receiver: Option<mpsc::Receiver<String>>) -> String {
 fn terminate_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
-        let _ = Command::new("kill")
-            .arg("-KILL")
-            .arg("--")
-            .arg(format!("-{}", child.id()))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+            if pid > 0 {
+                // SAFETY: `child` was spawned as the leader of process group `pid`
+                // via `CommandExt::process_group(0)` and has not been reaped yet.
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            }
+        }
     }
     #[cfg(windows)]
     {
@@ -233,7 +233,8 @@ fn terminate_tree(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-fn package_install_command(manager: &str, package: &str) -> (String, Vec<String>) {
+/// Command used to add/install `package` with `manager`.
+pub fn package_install_command(manager: &str, package: &str) -> (String, Vec<String>) {
     match manager {
         "pnpm" => (
             "pnpm".to_string(),
@@ -254,9 +255,77 @@ fn package_install_command(manager: &str, package: &str) -> (String, Vec<String>
     }
 }
 
+/// Command used to install a specific exact version of `package`.
+pub fn package_install_version_command(
+    manager: &str,
+    package: &str,
+    version: &str,
+) -> (String, Vec<String>) {
+    let spec = format!("{package}@{version}");
+    match manager {
+        "pnpm" => (
+            "pnpm".to_string(),
+            vec!["add".to_string(), "--save-exact".to_string(), spec],
+        ),
+        "yarn" => (
+            "yarn".to_string(),
+            vec!["add".to_string(), "--exact".to_string(), spec],
+        ),
+        "bun" => (
+            "bun".to_string(),
+            vec!["add".to_string(), "--exact".to_string(), spec],
+        ),
+        _ => (
+            "npm".to_string(),
+            vec!["install".to_string(), "--save-exact".to_string(), spec],
+        ),
+    }
+}
+
+/// Command used to upgrade `package` with `manager`.
+pub fn package_upgrade_command(manager: &str, package: &str) -> (String, Vec<String>) {
+    match manager {
+        "pnpm" => (
+            "pnpm".to_string(),
+            vec!["up".to_string(), package.to_string()],
+        ),
+        "yarn" => (
+            "yarn".to_string(),
+            vec!["up".to_string(), package.to_string()],
+        ),
+        "bun" => (
+            "bun".to_string(),
+            vec!["update".to_string(), package.to_string()],
+        ),
+        _ => (
+            "npm".to_string(),
+            vec!["install".to_string(), format!("{package}@latest")],
+        ),
+    }
+}
+
+/// Command used to restore all declared dependencies in `package.json`.
+pub fn package_restore_command(manager: &str) -> (String, Vec<String>) {
+    let bin = match manager {
+        "pnpm" | "yarn" | "bun" => manager,
+        _ => "npm",
+    };
+    (bin.to_string(), vec!["install".to_string()])
+}
+
+/// Human-readable install command string (for hints and diagnostics).
+pub fn format_install_command(manager: &str, package: &str) -> String {
+    let (exe, args) = package_install_command(manager, package);
+    format!("{exe} {}", args.join(" "))
+}
+
 fn executable_for_platform(executable: &str) -> String {
     if cfg!(windows) {
-        format!("{executable}.cmd")
+        if executable == "bun" {
+            "bun.exe".to_string()
+        } else {
+            format!("{executable}.cmd")
+        }
     } else {
         executable.to_string()
     }
@@ -277,7 +346,7 @@ pub fn install_android_sdk(config: &Config, root: &Path) -> Result<String> {
     // bounded redirect is followed; the pinned SHA-256 remains the control.
     let release = Request::new("GET", &release_url, config.request_timeout)
         .header("accept", "application/vnd.github+json")
-        .header("user-agent", "ace-id-cli")
+        .header("user-agent", crate::http::USER_AGENT)
         .follow_redirects(5)
         .send()
         .map_err(|err| sdk_transport_error(config, err))?;
@@ -324,7 +393,7 @@ pub fn install_android_sdk(config: &Config, root: &Path) -> Result<String> {
     }
 
     let download = Request::new("GET", download_url, config.request_timeout)
-        .header("user-agent", "ace-id-cli")
+        .header("user-agent", crate::http::USER_AGENT)
         .follow_redirects(5)
         .send()
         .map_err(|err| sdk_transport_error(config, err))?;
@@ -380,13 +449,19 @@ pub fn install_for_project(config: &Config, root: &Path, project: &mut Project) 
         SdkMode::Android => {
             let relative = install_android_sdk(config, root)?;
             project.sdk_path = Some(relative);
+            project.sdk_version = Some(ANDROID_SDK_RELEASE.to_string());
             Ok(STATUS_INSTALLED.to_string())
         }
         SdkMode::Build => {
             if has_dependency(root, &project.sdk) {
+                project.sdk_version = installed_sdk_version(root, &project.sdk);
                 return Ok(STATUS_ALREADY_INSTALLED.to_string());
             }
-            Ok(install_js_sdk(root, project))
+            let status = install_js_sdk(root, project);
+            if status == STATUS_INSTALLED {
+                project.sdk_version = installed_sdk_version(root, &project.sdk);
+            }
+            Ok(status)
         }
         SdkMode::Manual => Ok(STATUS_NOT_APPLICABLE.to_string()),
     }
@@ -493,10 +568,10 @@ mod tests {
         let dir = fixture("dep");
         std::fs::write(
             dir.join("package.json"),
-            r#"{"devDependencies":{"ace-id-sdk":"^1.0.0"}}"#,
+            r#"{"devDependencies":{"ace-id":"^1.0.0"}}"#,
         )
         .unwrap();
-        assert!(has_dependency(&dir, "ace-id-sdk"));
+        assert!(has_dependency(&dir, "ace-id"));
         assert!(!has_dependency(&dir, "other-sdk"));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -504,14 +579,14 @@ mod tests {
     #[test]
     fn package_install_commands_match_v1() {
         assert_eq!(
-            package_install_command("pnpm", "ace-id-sdk"),
+            package_install_command("pnpm", "ace-id"),
             (
                 "pnpm".to_string(),
-                vec!["add".to_string(), "ace-id-sdk".to_string()]
+                vec!["add".to_string(), "ace-id".to_string()]
             )
         );
         assert_eq!(
-            package_install_command("unknown", "ace-id-sdk").0,
+            package_install_command("unknown", "ace-id").0,
             "npm".to_string()
         );
     }
@@ -539,7 +614,7 @@ mod tests {
         let dir = fixture("declared");
         std::fs::write(
             dir.join("package.json"),
-            r#"{"dependencies":{"ace-id-sdk":"1.0.0"}}"#,
+            r#"{"dependencies":{"ace-id":"1.0.0"}}"#,
         )
         .unwrap();
         let config = Config::from_lookup(|_| None).unwrap();

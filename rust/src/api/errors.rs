@@ -115,7 +115,9 @@ fn redact_urls(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
     loop {
-        let lower = rest.to_lowercase();
+        // ASCII lowercasing preserves byte lengths and UTF-8 boundaries, unlike
+        // `str::to_lowercase()` (which expands characters like `İ`).
+        let lower = rest.to_ascii_lowercase();
         let index = match (lower.find("http://"), lower.find("https://")) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) => Some(a),
@@ -141,31 +143,82 @@ fn redact_urls(value: &str) -> String {
 }
 
 fn redact_bearer(value: &str) -> String {
+    let lower = value.to_ascii_lowercase();
+    let bytes = value.as_bytes();
     let mut out = String::with_capacity(value.len());
-    let mut expecting_value = false;
-    for (index, part) in value.split(' ').enumerate() {
-        if index > 0 {
-            out.push(' ');
-        }
-        if expecting_value {
-            out.push_str("[REDACTED]");
-            expecting_value = false;
+    let mut cursor = 0;
+
+    while cursor < bytes.len() {
+        let next_bearer = lower[cursor..].find("bearer").map(|i| (cursor + i, 6));
+        let next_basic = lower[cursor..].find("basic").map(|i| (cursor + i, 5));
+        let found = match (next_bearer, next_basic) {
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let Some((start, len)) = found else {
+            out.push_str(&value[cursor..]);
+            break;
+        };
+        let after = start + len;
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        if !before_ok {
+            out.push_str(&value[cursor..after]);
+            cursor = after;
             continue;
         }
-        if part.eq_ignore_ascii_case("bearer") {
-            expecting_value = true;
+        let mut probe = after;
+        while probe < bytes.len() && bytes[probe].is_ascii_whitespace() {
+            probe += 1;
         }
-        out.push_str(part);
+        if probe == after {
+            out.push_str(&value[cursor..after]);
+            cursor = after;
+            continue;
+        }
+        out.push_str(&value[cursor..probe]);
+        let mut val_end = probe;
+        while val_end < bytes.len()
+            && !bytes[val_end].is_ascii_whitespace()
+            && !matches!(bytes[val_end], b'"' | b'\'' | b',' | b'}' | b';')
+        {
+            val_end += 1;
+        }
+        if val_end > probe {
+            let is_basic = len == 5;
+            let token = &value[probe..val_end];
+            let looks_like_basic_cred = token.len() >= 8
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+            if !is_basic || looks_like_basic_cred {
+                out.push_str("[REDACTED]");
+            } else {
+                out.push_str(token);
+            }
+        }
+        cursor = val_end;
     }
     out
 }
 
-const SENSITIVE_KEYS: [&str; 7] = [
+const SENSITIVE_KEYS: [&str; 17] = [
     "access_token",
     "refresh_token",
     "id_token",
     "client_secret",
+    "code_verifier",
     "authorization",
+    "proxy_authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "private_key",
+    "session_id",
+    "x-api-key",
+    "x-auth-token",
+    "x-access-token",
     "api_key",
     "password",
 ];
@@ -182,7 +235,7 @@ fn redact_assignments(value: &str) -> String {
 }
 
 fn redact_key(value: &str, key: &str) -> String {
-    let lower = value.to_lowercase();
+    let lower = value.to_ascii_lowercase();
     let mut out = String::with_capacity(value.len());
     let mut cursor = 0;
 
@@ -318,6 +371,25 @@ mod tests {
 
         let long = sanitize_detail(&"x".repeat(500));
         assert_eq!(long.chars().count(), MAX_ERROR_CHARS);
+    }
+
+    #[test]
+    fn non_ascii_case_expansion_does_not_panic_redaction() {
+        // `İ` (U+0130) expands from 2 bytes to 3 bytes under `to_lowercase()`.
+        let detail = sanitize_detail("İ https://secret.example/x access_token=tok123");
+        assert!(detail.contains("[URL]"), "{detail:?}");
+        assert!(!detail.contains("tok123"), "{detail:?}");
+    }
+
+    #[test]
+    fn expanded_secret_keys_and_multi_space_bearer_are_redacted() {
+        let detail = sanitize_detail("Bearer   tok-abc code_verifier=xyz set-cookie=sid=123");
+        assert!(!detail.contains("tok-abc"));
+        assert!(!detail.contains("xyz"));
+        assert!(!detail.contains("sid=123"));
+
+        let basic = sanitize_detail("Authorization: Basic b3BzOnMzY3JldA== failed");
+        assert!(!basic.contains("b3BzOnMzY3JldA=="));
     }
 
     #[test]

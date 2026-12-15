@@ -1,7 +1,168 @@
 # Changelog — Ace ID CLI v2 (Rust)
 
 This changelog covers the Rust implementation in `rust/` only. The v1 Node.js
-changelog is at `../CHANGELOG.md` and continues independently.
+changelog is at [`CHANGELOG-v1.md`](CHANGELOG-v1.md) and is frozen.
+
+## 2.1.0 - 2026-12-15
+
+Full stable release (`2.1.0`, promoting all `2.1.0-rc.1` baseline work directly
+to stable with P0 release-hardening, P1 workflow features, the `ace-id` SDK
+rename, UX/accessibility modernization, and a drop-in documentation bundle).
+
+### Added in 2.1.0
+
+- **Migration (`aid migrate`):** `status` (default) and `apply` (`--dry-run`,
+  `--yes`, `--json`) to detect legacy `ace-id-cli` binaries, legacy config
+  directories, `ace-id-sdk` references in `.aid.json` and `package.json`, and
+  leftover `.aid-backup-*.tmp` / `.aid-upgrade-*.tmp` files. Copies legacy
+  `tokens.json` atomically without symlinks and never overwrites an existing
+  session.
+- **Named configuration profiles (`aid config profile`):** `list`, `current`,
+  `show`, `create`, `use`, and `delete` (`--purge-tokens`) with isolated token
+  storage under `<config_dir>/profiles/<name>/tokens.json`. Precedence: explicit
+  environment variables > active profile (`--profile` > `AIDC_PROFILE` >
+  `profiles.json`) > defaults.
+- **Multi-project workspace registry (`aid project`):** `list`, `current`,
+  `switch` (`--print-path`, `--force`), `add`, `remove`, and `prune`
+  (`--dry-run`). Automatically registers linked projects from `aid setup` and
+  `aid link`, validates link health, and refuses switching to missing/corrupt
+  links without `--force`.
+- **Network diagnostics (`aid network diagnose`):** Read-only check covering
+  target URL, redacted proxy routing, DNS resolution, TCP connectivity,
+  TLS/OIDC discovery, and authenticated `/me` reachability (`--host`,
+  `--timeout`, `--json`).
+- **Update channels & rollback (`aid upgrade`):**
+  - `--channel stable|next` (alias `prerelease`) with SemVer 2.0 prerelease
+    ordering and draft exclusion.
+  - `--rollback [--yes] [--json]` to restore the newest `.aid-backup-*.tmp`
+    for standalone binaries, plus package-manager rollback guidance for npm,
+    Cargo, Homebrew, and Scoop.
+  - Honest `ProgressBar` reporting actual downloaded byte counts.
+- **SDK rename & version pinning (`aid sdk`):**
+  - Renamed the default JavaScript/TypeScript SDK package from `ace-id-sdk` to
+    `ace-id` (with `ace-id-sdk` flagged as legacy in `aid sdk status`,
+    `aid doctor`, and `aid migrate`).
+  - Added `aid sdk install [<version>]`, `aid sdk pin <version>`,
+    `aid sdk unpin`, and `update` alias for `upgrade`. `sdk upgrade` respects
+    `sdk_pin` unless `--force` is passed; unverified Android `.aar` versions are
+    rejected.
+- **`aid doctor` repair preview & copyable reports:**
+  - `--dry-run` (and `--fix --dry-run`) previews exact `planned_repairs`
+    without modifying files.
+  - Interactive TTY `--fix` prompts with the full repair plan unless `--yes` is
+    passed (non-TTY automation preserves direct application).
+  - `--report` emits a secret-safe Markdown diagnostic block for bug reports.
+  - Added `installation.legacy_cli` check and legacy `ace-id-sdk` / `sdk_pin`
+    diagnostics.
+- **Cache dry-run:** `aid cache clean --dry-run` previews files and bytes to
+  reclaim without deleting anything.
+- **Terminal UX, discovery & accessibility:**
+  - Global flags `--quiet`/`-q`, `--verbose` (`-v` remains `--version`),
+    `--no-interactive`, `--ascii`, `--screen-reader`, and `--profile <name>`.
+  - Structured, human-friendly errors with error codes, actionable suggestions,
+    diagnostic hints, troubleshooting links, and optional
+    `AIDC_ERROR_FORMAT=json` machine-readable stderr envelope.
+  - Command discovery: interactive TTY dashboard on bare `aid`, `aid menu`,
+    `aid search <keyword>`, `aid examples [topic]`, `aid suggest [words...]`,
+    and `"Did you mean?"` typo hints.
+  - Zero-dependency raw-mode searchable `select` widget and interactive
+    `aid setup` wizard navigation with `back` / `cancel` support and step
+    banners (non-interactive CI flow unchanged).
+  - Updated shell completions (`bash`, `zsh`, `fish`, `powershell`).
+- **Drop-in documentation bundle & rollback guide:** Added `docs/` (YAML
+  frontmatter Markdown + `meta.json`, `commands.json`, `search-index.json`) and
+  `rust/docs/ROLLBACK.md`.
+- **Expanded verification:** Added `json_contracts`, `recovery_and_migration`,
+  and `v2_1_features` integration test suites.
+
+### Added (from 2.1.0 baseline)
+
+- **`aid doctor`:** Modular, strictly read-only diagnostic command covering all
+  9 categories (`environment`, `installation`, `auth`, `network`, `project`,
+  `sdk`, `filesystem`, `configuration`, `updates`). Supports `--verbose`,
+  `--json` (`schema_version: 1`), `--offline`, `--check <category>`, and safe,
+  reversible `--fix` repairs (refusing symlinks and never printing secrets or
+  resetting auth).
+- **`aid sdk`:** `status [--json]`, `install [--force]`, `upgrade [--force]`,
+  and `repair` subcommands for managing JavaScript and pinned Android SDKs.
+- **`aid config`:** `show [--json]` (with redacted proxy credentials),
+  `validate [--json]`, and `path [--json]`.
+- **`aid cache`:** `status [--json]` and `clean [--update] [--all] [--json]`
+  (removes only `update-check.json` and leftover `*.tmp` files; never touches
+  `tokens.json`, `tokens.json.lock`, or `.aid.json`).
+- **`aid upgrade`:** `upgrade [--check] [--version <x.y.z>] [--yes] [--offline]
+  [--json]` supporting delegated upgrades for npm, Cargo, Homebrew, and Scoop
+  plus SHA-256-verified atomic replacement for standalone binaries.
+- **`aid completions`:** Shell completion generator for `bash`, `zsh`, `fish`,
+  and `powershell` covering `aid`, `ace-id`, and `aidc`.
+- **`aid sync --json`:** Machine-readable JSON output for `sync` and
+  `sync --dry-run`.
+- **Uniform `--help` / `-h`:** Every command and subcommand handles `--help` and
+  `-h` before loading/validating `AIDC_*` environment variables.
+- **Windows ARM64 target:** Added `aarch64-pc-windows-msvc` (`windows-11-arm`)
+  to CI and release builds (10 targets total).
+- **Separate release workflows:** `release-candidate.yml` (`vX.Y.Z-rc.N` →
+  GitHub prerelease + npm `--tag next` + Cargo) and `release-stable.yml`
+  (`vX.Y.Z` → GitHub stable + npm `--tag latest` + Cargo), sharing `rust-v2.yml`
+  with locked builds, `cargo-audit`, MSRV verification, `npm pack` checks, and
+  `SHA256SUMS` verification.
+- **Design documentation:** Added `rust/docs/V2_1_BASELINE.md`,
+  `rust/docs/CONTRACTS.md`, and `rust/docs/PLUGINS.md` (P2 design only; no
+  plugin runtime ships in v2.1.0).
+
+### Changed
+
+- **Package rename:** Renamed npm package from `ace-id-cli` to
+  `@tab-gl/aid-cli` (`npm/aid-cli/`) and Cargo crate from `ace-id-cli` to
+  `aid-cli` (`lib.name = "aid_cli"`, `bin.name = "aid"`). Binary aliases
+  (`aid`, `ace-id`, `aidc`) and `aid --version` (`ace-id <version>`) are
+  preserved.
+- **Android SDK default repo:** Updated `ANDROID_SDK_REPO` from
+  `aceyash-dev/ace-id-sdk` to `tab-gl/aid-sdk` (pinned `1.1` SHA-256 unchanged).
+- **MSRV:** Raised `rust-version` to `1.88` (verified in CI) to match the
+  locked security-patched dependency graph (`icu_collections 2.4.0`).
+- **HTTP connection/TLS reuse:** Pooled `ureq::Agent` instances keyed by
+  effective proxy URL across requests.
+- **Terminal UX & accessibility:** Split stdout/stderr TTY color detection,
+  moved the login spinner to stderr respecting `NO_COLOR` and `TERM=dumb`,
+  sanitized ANSI/control sequences in rendered values and error lines, and
+  skipped update notices on `doctor`, `completions`, `upgrade`, `cache`,
+  `--offline`, `--json`, and `--help`.
+
+### Fixed
+
+- **Security dependencies:** Updated `serde_json` to `1.0.157`
+  (`RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, `RUSTSEC-2026-0659`) and
+  `serde`/`serde_core`/`serde_derive` to `1.0.230` (replacing yanked `1.0.229`).
+- **Redaction & `Debug`:** Added redacted `Debug` for `Tokens` and
+  `TokenResponse`; fixed non-ASCII case-expansion panic in secret/URL redaction;
+  expanded redacted keys and multi-space `Bearer`/`Basic` credentials.
+- **Filesystem & lock hardening:** Enforced `O_NOFOLLOW`, open-fd regular-file
+  checks, and a 1 MiB read cap (`read_to_string_checked`); fixed dangling
+  symlinks in `ensure_within`; hardened `harden_dir`/`harden_file`/
+  `ensure_private_dir` and session lock creation against symlinks; applied
+  `fchmod` before rename in `write_atomic`; switched Unix `flock` and process
+  group `kill` to `libc`; seeked to offset 0 in `record_owner`.
+- **OAuth callback & refresh:** Handled callback connections concurrently (up to
+  8 workers with HTTP 503 backpressure) so a slow socket cannot starve the real
+  browser callback; added `Content-Security-Policy` and `Referrer-Policy`
+  headers; matched typed `ErrorKind::SessionInvalid` instead of error message
+  text; clamped `expires_in` and used saturating addition for expiry leeway;
+  handled integral-float `expires_at` values.
+- **HTTP:** Enforced total deadline across redirect hops; made `percent_decode`
+  byte-safe for invalid UTF-8 sequences; skipped empty `NO_PROXY` / `HTTP*_PROXY`
+  before falling back to lowercase variables.
+- **SDK & project management:** Fixed missing lower-bound checks in `^` and `~`
+  semver compatibility and added `>=`/`<=`/`>`/`<`/`*`/`latest` support; guarded
+  `installed_sdk_version` against path traversal; detected `.cjs`/`.mts`
+  Next/Vite configs and Corepack `packageManager`; mapped `bun` to `bun.exe` on
+  Windows; allowed `aid link --force` to overwrite corrupt `.aid.json`; rejected
+  extra arguments on `login`, `logout`, `clients delete`, and
+  `clients rotate-secret`; reported escaping Android `sdk_path` instead of
+  silently falling back; fixed `setup` repair hint (`npm install` instead of
+  `npm add`) and `cleanup-required` recovery stage persistence.
+- **Prerelease update checks:** `is_newer` now treats stable `2.1.0` as newer
+  than `2.1.0-rc.1`.
 
 ## 2.0.2 - 2026-11-30
 

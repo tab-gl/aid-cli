@@ -5,9 +5,115 @@
 //! tables and the command list.
 
 use std::io::{IsTerminal, Write};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 const RESET: &str = "\x1b[0m";
+
+/* ── Global UI / accessibility flags ───── */
+
+const FLAG_QUIET: u8 = 1 << 0;
+const FLAG_VERBOSE: u8 = 1 << 1;
+const FLAG_NO_INTERACTIVE: u8 = 1 << 2;
+const FLAG_ASCII: u8 = 1 << 3;
+const FLAG_SCREEN_READER: u8 = 1 << 4;
+const FLAG_JSON: u8 = 1 << 5;
+
+static UI_FLAGS: AtomicU8 = AtomicU8::new(0);
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UiOptions {
+    pub quiet: bool,
+    pub verbose: bool,
+    pub no_interactive: bool,
+    pub ascii: bool,
+    pub screen_reader: bool,
+    pub json: bool,
+}
+
+fn env_flag_truthy(key: &str) -> bool {
+    std::env::var(key)
+        .map(|v| {
+            let t = v.trim().to_ascii_lowercase();
+            !t.is_empty() && t != "0" && t != "false" && t != "no"
+        })
+        .unwrap_or(false)
+}
+
+/// Apply runtime CLI/accessibility switches (merging environment variables).
+pub fn configure_ui(opts: UiOptions) {
+    let mut bits = 0u8;
+    if opts.quiet || env_flag_truthy("AIDC_QUIET") {
+        bits |= FLAG_QUIET;
+    }
+    if opts.verbose || env_flag_truthy("AIDC_VERBOSE") {
+        bits |= FLAG_VERBOSE;
+    }
+    if opts.no_interactive || env_flag_truthy("AIDC_NO_INTERACTIVE") {
+        bits |= FLAG_NO_INTERACTIVE;
+    }
+    let screen_reader = opts.screen_reader || env_flag_truthy("AIDC_SCREEN_READER");
+    if screen_reader {
+        bits |= FLAG_SCREEN_READER | FLAG_ASCII;
+    }
+    if opts.ascii || env_flag_truthy("AIDC_ASCII") {
+        bits |= FLAG_ASCII;
+    }
+    if opts.json {
+        bits |= FLAG_JSON;
+    }
+    UI_FLAGS.store(bits, Ordering::Relaxed);
+}
+
+pub fn is_quiet() -> bool {
+    (UI_FLAGS.load(Ordering::Relaxed) & FLAG_QUIET) != 0
+}
+
+pub fn is_verbose() -> bool {
+    (UI_FLAGS.load(Ordering::Relaxed) & FLAG_VERBOSE) != 0
+}
+
+pub fn is_no_interactive() -> bool {
+    (UI_FLAGS.load(Ordering::Relaxed) & FLAG_NO_INTERACTIVE) != 0
+}
+
+pub fn use_ascii() -> bool {
+    (UI_FLAGS.load(Ordering::Relaxed) & FLAG_ASCII) != 0
+}
+
+pub fn is_screen_reader() -> bool {
+    (UI_FLAGS.load(Ordering::Relaxed) & FLAG_SCREEN_READER) != 0
+}
+
+pub fn is_json_mode() -> bool {
+    (UI_FLAGS.load(Ordering::Relaxed) & FLAG_JSON) != 0
+}
+
+/// Choose `ascii` when ASCII or screen-reader mode is active, else `unicode`.
+pub fn glyph(unicode: &'static str, ascii: &'static str) -> &'static str {
+    if use_ascii() {
+        ascii
+    } else {
+        unicode
+    }
+}
+
+/// Format a byte count into a human-readable string (exact units, no rounding lies).
+pub fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.2} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.2} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
 
 /* ── Palette ────────────────────────────── */
 
@@ -24,20 +130,28 @@ const STRONG: &str = "\x1b[38;2;250;250;250m\x1b[1m";
 const SUCCESS: &str = "\x1b[38;2;115;190;145m";
 const ERROR: &str = "\x1b[38;2;225;90;90m";
 
+pub(crate) fn env_disables_color() -> bool {
+    if is_screen_reader() {
+        return true;
+    }
+    if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+        return true;
+    }
+    std::env::var("TERM")
+        .map(|term| term == "dumb")
+        .unwrap_or(false)
+}
+
 fn colors_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        if std::env::var_os("NO_COLOR").is_some() {
-            return false;
-        }
-        if std::env::var("TERM")
-            .map(|term| term == "dumb")
-            .unwrap_or(false)
-        {
-            return false;
-        }
-        std::io::stdout().is_terminal()
-    })
+    static IS_TTY: OnceLock<bool> = OnceLock::new();
+    let tty = *IS_TTY.get_or_init(|| std::io::stdout().is_terminal());
+    tty && !env_disables_color()
+}
+
+fn stderr_colors_enabled() -> bool {
+    static IS_TTY: OnceLock<bool> = OnceLock::new();
+    let tty = *IS_TTY.get_or_init(|| std::io::stderr().is_terminal());
+    tty && !env_disables_color()
 }
 
 fn paint_with(enabled: bool, prefix: &str, value: &str) -> String {
@@ -50,6 +164,10 @@ fn paint_with(enabled: bool, prefix: &str, value: &str) -> String {
 
 fn paint(prefix: &str, value: &str) -> String {
     paint_with(colors_enabled(), prefix, value)
+}
+
+fn paint_stderr(prefix: &str, value: &str) -> String {
+    paint_with(stderr_colors_enabled(), prefix, value)
 }
 
 /// Structural emphasis: the near-white end of the ramp.
@@ -246,21 +364,140 @@ pub fn wrap_text(value: &str, width: usize) -> Vec<String> {
 /* ── Status lines ───────────────────────── */
 
 pub fn success(message: &str) {
-    println!("\n{} {}\n", green("✓"), text(message));
+    if is_quiet() {
+        return;
+    }
+    let safe = crate::util::sanitize_terminal_text(message, true);
+    if is_screen_reader() {
+        println!("OK: {safe}");
+    } else {
+        println!("\n{} {}\n", green(glyph("✓", "[ok]")), text(&safe));
+    }
 }
 
 pub fn failure(message: &str) {
-    eprintln!("\n{} {}\n", red("✗"), message);
+    let safe = crate::util::sanitize_terminal_text(message, true);
+    if is_screen_reader() {
+        eprintln!("ERROR: {safe}");
+    } else {
+        eprintln!("\n{} {}\n", paint_stderr(ERROR, glyph("✗", "[err]")), safe);
+    }
+}
+
+/// Render a structured, human-friendly error on stderr (or JSON when
+/// `AIDC_ERROR_FORMAT=json`), always preserving the underlying error message.
+pub fn failure_detailed(err: &crate::error::AidError) {
+    let details = err.details();
+    let json_err = std::env::var("AIDC_ERROR_FORMAT")
+        .map(|v| v.trim().eq_ignore_ascii_case("json"))
+        .unwrap_or(false);
+    if json_err {
+        if let Ok(rendered) = serde_json::to_string_pretty(&details.to_json()) {
+            eprintln!("{rendered}");
+            return;
+        }
+    }
+
+    let safe_msg = crate::util::sanitize_terminal_text(&details.message, true);
+    if is_screen_reader() {
+        eprintln!("ERROR ({}): {}", details.code, safe_msg);
+        if let Some(suggestion) = &details.suggestion {
+            eprintln!("Suggested fix: {suggestion}");
+        }
+        if let Some(hint) = &details.hint_command {
+            eprintln!("Diagnostics: {hint}");
+        }
+        return;
+    }
+
+    eprintln!(
+        "\n{} {}",
+        paint_stderr(ERROR, glyph("✗", "[err]")),
+        safe_msg
+    );
+    if !is_quiet() && details.code != "CLI_USAGE" {
+        if let Some(suggestion) = &details.suggestion {
+            let safe_sug = crate::util::sanitize_terminal_text(suggestion, true);
+            eprintln!("  {} {safe_sug}", paint_stderr(MUTED, "Suggested fix:"));
+        }
+        let sep = glyph("·", "|");
+        let mut meta = format!("Error: {}", details.code);
+        if let Some(hint) = &details.hint_command {
+            meta.push_str(&format!(" {sep} Run `{hint}` for diagnostics"));
+        }
+        if is_verbose() {
+            meta.push_str(&format!(" {sep} {}", details.doc_url));
+        }
+        eprintln!("  {}", paint_stderr(FAINT, &meta));
+    }
+    eprintln!();
 }
 
 /// Warnings stay monochrome: a bold mark, not a third accent colour.
 pub fn warn(message: &str) {
-    eprintln!("{} {}", bold("!"), text(message));
+    let safe = crate::util::sanitize_terminal_text(message, true);
+    if is_screen_reader() {
+        eprintln!("WARN: {safe}");
+    } else {
+        eprintln!(
+            "{} {}",
+            paint_stderr(STRONG, glyph("!", "[warn]")),
+            paint_stderr(FOREGROUND, &safe)
+        );
+    }
+}
+
+pub fn info_line(message: &str) {
+    if is_quiet() {
+        return;
+    }
+    let safe = crate::util::sanitize_terminal_text(message, true);
+    if is_screen_reader() {
+        println!("INFO: {safe}");
+    } else {
+        println!("  {} {}", dim(glyph("ℹ", "[i]")), text(&safe));
+    }
+}
+
+pub fn detail(message: &str) {
+    if !is_verbose() || is_quiet() || is_json_mode() {
+        return;
+    }
+    let safe = crate::util::sanitize_terminal_text(message, true);
+    if is_screen_reader() {
+        println!("DETAIL: {safe}");
+    } else {
+        println!("  {}", faint(&safe));
+    }
+}
+
+pub fn step_banner(current: usize, total: usize, title: &str) {
+    if is_quiet() {
+        return;
+    }
+    let safe = crate::util::sanitize_terminal_text(title, true);
+    if is_screen_reader() {
+        println!("Step {current} of {total}: {safe}");
+    } else {
+        println!(
+            "\n  {} {}",
+            dim(&format!("Step {current}/{total}")),
+            bold(&safe)
+        );
+    }
 }
 
 pub fn info(message: &str) {
+    if is_quiet() {
+        return;
+    }
+    let safe = crate::util::sanitize_terminal_text(message, true);
+    if is_screen_reader() {
+        println!("{safe}");
+        return;
+    }
     let width = terminal_width();
-    for line in wrap_text(message, width.saturating_sub(2)) {
+    for line in wrap_text(&safe, width.saturating_sub(2)) {
         println!("  {}", text(&line));
     }
 }
@@ -268,15 +505,26 @@ pub fn info(message: &str) {
 /* ── Headings ───────────────────────────── */
 
 pub fn heading(text: &str) {
-    println!("\n{}\n", dim(&text.to_uppercase()));
+    if is_quiet() {
+        return;
+    }
+    if is_screen_reader() {
+        println!("\n{}", text.to_uppercase());
+    } else {
+        println!("\n{}\n", dim(&text.to_uppercase()));
+    }
 }
 
 /* ── Key / value block ──────────────────── */
 
 pub fn fields(rows: &[(&str, Option<String>)]) {
-    let visible: Vec<(&str, &str)> = rows
+    let visible: Vec<(&str, String)> = rows
         .iter()
-        .filter_map(|(label, value)| value.as_deref().map(|value| (*label, value)))
+        .filter_map(|(label, value)| {
+            value
+                .as_deref()
+                .map(|value| (*label, crate::util::sanitize_terminal_text(value, true)))
+        })
         .collect();
     if visible.is_empty() {
         return;
@@ -292,7 +540,8 @@ pub fn fields(rows: &[(&str, Option<String>)]) {
     let value_width = 1.max(width.saturating_sub(label_width + 6));
 
     println!();
-    for (label, value) in visible {
+    for (label, value) in &visible {
+        let value = value.as_str();
         let label_size = visible_len(label);
         if label_size > label_width {
             for line in wrap_text(label, label_width) {
@@ -384,11 +633,15 @@ fn render_wide_table(headers: &[&str], rows: &[Vec<String>], natural: &[usize], 
             .collect();
         println!("  {}", cells.join(gap));
     }
+    let rule_ch = glyph("─", "-");
+    let rule_gap = glyph("──", "--");
     let rule: Vec<String> = widths
         .iter()
-        .map(|size| faint(&"─".repeat(*size)))
+        .map(|size| faint(&rule_ch.repeat(*size)))
         .collect();
-    println!("  {}", rule.join(&faint("──")));
+    if !is_screen_reader() {
+        println!("  {}", rule.join(&faint(rule_gap)));
+    }
 
     for row in rows {
         let cells: Vec<Vec<String>> = row
@@ -422,6 +675,16 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) {
         println!("\n{}\n", faint("(empty)"));
         return;
     }
+
+    let sanitized_rows: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| crate::util::sanitize_terminal_text(cell, true))
+                .collect()
+        })
+        .collect();
+    let rows = &sanitized_rows;
 
     let natural: Vec<usize> = headers
         .iter()
@@ -542,12 +805,32 @@ pub fn json_output(value: &serde_json::Value) {
 
 /* ── Banner ─────────────────────────────── */
 
-/// Half-block wordmark, identical to the v1 banner.
+/// Half-block wordmark, falling back to plain ASCII in `--ascii` or
+/// `--screen-reader` mode.
 pub fn show_banner(version: &str) {
-    const WORDMARK: [&str; 2] = ["   ▄▀█ █ █▀▄ █▀▀", "   █▀█ █ █▄▀ █▄▄"];
+    if is_quiet() {
+        return;
+    }
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
+    if is_screen_reader() {
+        let _ = writeln!(handle, "Ace ID CLI v{version}\n");
+        let _ = handle.flush();
+        return;
+    }
     let _ = writeln!(handle);
+    if use_ascii() {
+        let _ = writeln!(
+            handle,
+            "   {}  {}",
+            bold("AIDC CLI"),
+            faint(&format!("v{version}"))
+        );
+        let _ = writeln!(handle);
+        let _ = handle.flush();
+        return;
+    }
+    const WORDMARK: [&str; 2] = ["   ▄▀█ █ █▀▄ █▀▀", "   █▀█ █ █▄▀ █▄▄"];
     for line in WORDMARK {
         let _ = writeln!(handle, "{}", bold(line));
     }
@@ -565,7 +848,12 @@ pub fn show_banner(version: &str) {
 
 /// Clear the visible screen on the normal buffer (scrollback is preserved).
 pub fn clear_screen() {
-    if !std::io::stdout().is_terminal() {
+    if !std::io::stdout().is_terminal()
+        || is_screen_reader()
+        || is_quiet()
+        || is_json_mode()
+        || env_disables_color()
+    {
         return;
     }
     let mut handle = std::io::stdout();

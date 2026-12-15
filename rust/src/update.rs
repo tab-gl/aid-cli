@@ -22,7 +22,7 @@ pub const RELEASES_PAGE: &str = "https://github.com/tab-gl/aid-cli/releases";
 pub const UPDATE_URL_ENV: &str = "AIDC_UPDATE_URL";
 /// Set to any value to disable the check entirely.
 pub const DISABLE_ENV: &str = "AIDC_NO_UPDATE_CHECK";
-const CACHE_FILE: &str = "update-check.json";
+pub const CACHE_FILE: &str = "update-check.json";
 const CHECK_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -53,12 +53,83 @@ pub fn parse_version(raw: &str) -> Option<(u64, u64, u64)> {
     Some(version)
 }
 
-/// Whether `latest` is strictly newer than `current`. Unparseable input is never newer.
+/// Parse an `x.y.z` version with an optional leading `v` and optional
+/// `-prerelease` / `+build` suffix. Returns `(major, minor, patch, is_prerelease)`.
+pub fn parse_version_with_prerelease(raw: &str) -> Option<(u64, u64, u64, bool)> {
+    let trimmed = raw.trim();
+    let trimmed = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    let without_build = trimmed.split('+').next()?;
+    let (core, is_pre) = match without_build.split_once('-') {
+        Some((core, pre)) if !pre.is_empty() => (core, true),
+        Some(_) => return None,
+        None => (without_build, false),
+    };
+    let (major, minor, patch) = parse_version(core)?;
+    Some((major, minor, patch, is_pre))
+}
+
+/// Whether stable `latest` is strictly newer than `current` (which may be a
+/// prerelease such as `2.1.0-rc.1`). Pre-release `latest` tags are never newer.
 pub fn is_newer(latest: &str, current: &str) -> bool {
-    match (parse_version(latest), parse_version(current)) {
-        (Some(latest), Some(current)) => latest > current,
+    match (
+        parse_version(latest),
+        parse_version_with_prerelease(current),
+    ) {
+        (Some(latest), Some((maj, min, pat, is_pre))) => {
+            latest > (maj, min, pat) || (latest == (maj, min, pat) && is_pre)
+        }
         _ => false,
     }
+}
+
+/// Compare two semver strings (with optional leading `v` and optional
+/// `-prerelease` identifiers) using SemVer 2.0 precedence (`2.1.0 > 2.1.0-rc.2
+/// > 2.1.0-rc.1 > 2.1.0-beta.1 > 2.0.9`).
+type ParsedSemver = ((u64, u64, u64), Option<Vec<String>>);
+
+pub fn compare_semver(left: &str, right: &str) -> Option<std::cmp::Ordering> {
+    let parse_full = |raw: &str| -> Option<ParsedSemver> {
+        let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+        let without_build = trimmed.split('+').next()?;
+        let (core, pre) = match without_build.split_once('-') {
+            Some((core, pre)) if !pre.is_empty() => {
+                (core, Some(pre.split('.').map(str::to_string).collect()))
+            }
+            Some(_) => return None,
+            None => (without_build, None),
+        };
+        Some((parse_version(core)?, pre))
+    };
+
+    let (l_core, l_pre) = parse_full(left)?;
+    let (r_core, r_pre) = parse_full(right)?;
+    if l_core != r_core {
+        return Some(l_core.cmp(&r_core));
+    }
+    Some(match (l_pre, r_pre) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (Some(la), Some(rb)) => {
+            for (a, b) in la.iter().zip(rb.iter()) {
+                let ord = match (a.parse::<u64>(), b.parse::<u64>()) {
+                    (Ok(na), Ok(nb)) => na.cmp(&nb),
+                    (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                    (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                    (Err(_), Err(_)) => a.cmp(b),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return Some(ord);
+                }
+            }
+            la.len().cmp(&rb.len())
+        }
+    })
+}
+
+/// True when `candidate` (stable or prerelease) is strictly newer than `current`.
+pub fn is_newer_any(candidate: &str, current: &str) -> bool {
+    compare_semver(candidate, current) == Some(std::cmp::Ordering::Greater)
 }
 
 /// The notice to show, if `latest` is newer than `current`.
@@ -115,7 +186,7 @@ fn normalise(tag: &str) -> Option<String> {
 }
 
 fn read_cache(path: &Path) -> Option<Cache> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = storage::read_to_string_checked(path).ok().flatten()?;
     serde_json::from_str(&raw).ok()
 }
 
@@ -132,7 +203,7 @@ fn write_cache(path: &Path, cache: &Cache) -> crate::error::Result<()> {
 pub fn fetch_latest(url: &str) -> Option<String> {
     let response = Request::new("GET", url, FETCH_TIMEOUT)
         .header("accept", "application/vnd.github+json")
-        .header("user-agent", "ace-id-cli")
+        .header("user-agent", crate::http::USER_AGENT)
         .follow_redirects(3)
         .send()
         .ok()?;
@@ -289,6 +360,14 @@ mod tests {
         });
         assert!(result.is_some());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn stable_release_is_newer_than_prerelease_current() {
+        assert!(is_newer("2.1.0", "2.1.0-rc.1"));
+        assert!(is_newer("2.2.0", "2.1.0-rc.1"));
+        assert!(!is_newer("2.0.9", "2.1.0-rc.1"));
+        assert!(!is_newer("2.1.0-rc.2", "2.1.0-rc.1"));
     }
 
     #[test]

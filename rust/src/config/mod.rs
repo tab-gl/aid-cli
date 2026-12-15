@@ -4,7 +4,9 @@
 //! environment variables users already set.
 
 pub mod paths;
+pub mod profiles;
 pub mod project_config;
+pub mod projects;
 pub mod storage;
 
 use std::time::Duration;
@@ -36,40 +38,82 @@ pub struct Config {
 }
 
 impl Config {
-    /// Read configuration from the environment, applying v1 defaults.
+    /// Read configuration from the environment, falling back to the active
+    /// named profile (`--profile` / `AIDC_PROFILE` / `profiles.json`) and then
+    /// built-in defaults.
     pub fn from_env() -> Result<Self> {
-        Self::from_lookup(|key| std::env::var(key).ok())
+        let profile = match paths::config_dir() {
+            Ok(dir) => profiles::resolve_active_in(&dir)?.1,
+            Err(err) => {
+                if profiles::explicit_selection().is_some() {
+                    return Err(err);
+                }
+                profiles::ProfileSettings::default()
+            }
+        };
+        Self::from_lookup_with_profile(|key| std::env::var(key).ok(), &profile)
     }
 
     /// Testable constructor: `lookup` returns the raw value for a variable.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        Self::from_lookup_with_profile(lookup, &profiles::ProfileSettings::default())
+    }
+
+    /// Testable constructor combining environment lookup over a profile.
+    pub fn from_lookup_with_profile(
+        lookup: impl Fn(&str) -> Option<String>,
+        profile: &profiles::ProfileSettings,
+    ) -> Result<Self> {
+        let env_or_profile = |key: &str, prof: Option<String>| -> Option<String> {
+            lookup(key)
+                .filter(|value| !value.trim().is_empty())
+                .or(prof)
+        };
         let issuer = normalize_issuer(
-            lookup("AIDC_ISSUER")
+            env_or_profile("AIDC_ISSUER", profile.issuer.clone())
                 .as_deref()
-                .filter(|value| !value.is_empty())
                 .unwrap_or(DEFAULT_ISSUER),
         )?;
         let issuer_url = Url::parse(&issuer)
             .map_err(|_| AidError::new("AIDC_ISSUER must be a valid absolute URL."))?;
 
-        let client_id = lookup("AIDC_CLIENT_ID")
+        let client_id = env_or_profile("AIDC_CLIENT_ID", profile.client_id.clone())
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string());
 
-        let callback_port = parse_port(lookup("AIDC_PORT").as_deref())?;
-        let scopes = normalize_scopes(lookup("AIDC_SCOPES").as_deref())?;
+        let callback_port = parse_port(
+            env_or_profile(
+                "AIDC_PORT",
+                profile.callback_port.map(|port| port.to_string()),
+            )
+            .as_deref(),
+        )?;
+        let scopes =
+            normalize_scopes(env_or_profile("AIDC_SCOPES", profile.scopes.clone()).as_deref())?;
 
         let callback_timeout_ms = parse_positive_int(
-            lookup("AIDC_CALLBACK_TIMEOUT_MS").as_deref(),
+            env_or_profile(
+                "AIDC_CALLBACK_TIMEOUT_MS",
+                profile.callback_timeout_ms.map(|ms| ms.to_string()),
+            )
+            .as_deref(),
             DEFAULT_CALLBACK_TIMEOUT_MS,
         )?;
         let refresh_leeway_ms = parse_positive_int(
-            lookup("AIDC_REFRESH_LEEWAY_MS").as_deref(),
+            env_or_profile(
+                "AIDC_REFRESH_LEEWAY_MS",
+                profile.refresh_leeway_ms.map(|ms| ms.to_string()),
+            )
+            .as_deref(),
             DEFAULT_REFRESH_LEEWAY_MS as u64,
         )? as i64;
         let request_timeout_ms = parse_positive_int(
-            lookup("AIDC_REQUEST_TIMEOUT_MS").as_deref(),
+            env_or_profile(
+                "AIDC_REQUEST_TIMEOUT_MS",
+                profile.request_timeout_ms.map(|ms| ms.to_string()),
+            )
+            .as_deref(),
             DEFAULT_REQUEST_TIMEOUT_MS,
         )?;
 
@@ -102,7 +146,7 @@ impl Config {
     }
 }
 
-fn normalize_issuer(value: &str) -> Result<String> {
+pub(crate) fn normalize_issuer(value: &str) -> Result<String> {
     let url = Url::parse(value)
         .map_err(|_| AidError::new("AIDC_ISSUER must be a valid absolute URL."))?;
 
@@ -127,7 +171,7 @@ fn normalize_issuer(value: &str) -> Result<String> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
-fn parse_port(value: Option<&str>) -> Result<u16> {
+pub(crate) fn parse_port(value: Option<&str>) -> Result<u16> {
     match value {
         None | Some("") => Ok(DEFAULT_CALLBACK_PORT),
         Some(raw) => {

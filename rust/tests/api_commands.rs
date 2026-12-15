@@ -319,7 +319,7 @@ fn link_writes_project_configuration() {
     assert_eq!(document["app_id"], "a1");
     assert_eq!(document["client_id"], "c1");
     assert_eq!(document["project_type"], "next");
-    assert_eq!(document["sdk"], "ace-id-sdk");
+    assert_eq!(document["sdk"], "ace-id");
 }
 
 #[test]

@@ -10,8 +10,8 @@ same files. There is no data migration step.
 | | v1 | v2 |
 | --- | --- | --- |
 | Runtime | Node.js 18+ | none (single binary) |
-| Install | `npm install -g ace-id` (unpublished) | `npm install -g ace-id-cli`, release binary on `PATH`, or `cargo build --release` |
-| Version string | `ace-id 0.1.4` | `ace-id 2.0.2` |
+| Install | `npm install -g ace-id` (unpublished) | `npm install -g @tab-gl/aid-cli`, `cargo install aid-cli --locked`, release binary on `PATH`, or `cargo build --release --locked` |
+| Version string | `ace-id 0.1.4` | `ace-id 2.1.0` |
 | Source location | removed (see `e6613e5`) | `rust/` on `master` |
 
 ## Steps
@@ -20,7 +20,7 @@ same files. There is no data migration step.
 2. Check the binary:
 
    ```sh
-   aid --version   # ace-id 2.0.2
+   aid --version   # ace-id 2.1.0
    aid whoami      # uses the existing v1 session, no re-login
    ```
 
@@ -45,5 +45,6 @@ tokens and `.aid.json` are untouched by v2, which only writes what v1 would writ
 
 ## Versioning
 
-v2 releases use `v2.x.y` tags and are published as `ace-id-cli` on npm, with
-platform binaries bundled by the release workflow.
+v2 releases use `v2.x.y` (stable) and `v2.x.y-rc.N` (release candidate) tags and
+are published as `@tab-gl/aid-cli` on npm (with platform binaries bundled by the
+release workflows) and `aid-cli` on crates.io.

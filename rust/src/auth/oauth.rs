@@ -4,9 +4,12 @@
 //! server bound to 127.0.0.1, state validation, single-use callback, and the
 //! token endpoint calls with the same user-facing error messages as v1.
 
+use std::fmt;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -14,14 +17,17 @@ use url::Url;
 
 use crate::auth::token::Tokens;
 use crate::config::Config;
-use crate::error::{AidError, Result};
+use crate::error::{AidError, ErrorKind, Result};
 use crate::http::{self, HttpError, Request};
 
 const CALLBACK_PATH: &str = "/callback";
 const MAX_REQUEST_BYTES: usize = 8 * 1024;
+const MAX_CONCURRENT_CALLBACKS: usize = 8;
+/// Cap `expires_in` at ~1000 years so timestamp arithmetic cannot overflow.
+const MAX_EXPIRES_IN_SECS: f64 = 3.15e10;
 
 /// Normalised token endpoint response.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TokenResponse {
     pub access_token: String,
     pub refresh_token: Option<String>,
@@ -29,6 +35,22 @@ pub struct TokenResponse {
     pub token_type: Option<String>,
     pub scope: Option<String>,
     pub expires_in: Option<f64>,
+}
+
+impl fmt::Debug for TokenResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenResponse")
+            .field("access_token", &"[REDACTED]")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("id_token", &self.id_token.as_ref().map(|_| "[REDACTED]"))
+            .field("token_type", &self.token_type)
+            .field("scope", &self.scope)
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
 }
 
 impl TokenResponse {
@@ -64,8 +86,8 @@ impl TokenResponse {
 
     /// Expiry timestamp in epoch milliseconds (default lifetime 3600s).
     pub fn expires_at(&self) -> i64 {
-        let seconds = self.expires_in.unwrap_or(3600.0);
-        crate::util::now_ms() + (seconds * 1000.0).round() as i64
+        let seconds = self.expires_in.unwrap_or(3600.0).min(MAX_EXPIRES_IN_SECS);
+        crate::util::now_ms().saturating_add((seconds * 1000.0).round() as i64)
     }
 }
 
@@ -98,16 +120,7 @@ fn form_encode(pairs: &[(&str, &str)]) -> String {
 }
 
 fn percent_encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
+    crate::util::percent_encode_rfc3986(value)
 }
 
 /// Exchange an authorization code for tokens.
@@ -141,15 +154,10 @@ pub fn exchange_code(config: &Config, code: &str, verifier: &str) -> Result<Toke
     })?;
 
     if !(200..300).contains(&response.status) {
-        let detail = http::RawResponse {
-            status: response.status,
-            content_type: response.content_type.clone(),
-            body: response.body.clone(),
-        };
         let detail = crate::api::errors::read_api_error(
-            detail.status,
-            detail.content_type.as_deref(),
-            &detail.body,
+            response.status,
+            response.content_type.as_deref(),
+            &response.body,
         );
         return Err(AidError::new(format!(
             "Token exchange failed ({}): {}",
@@ -193,7 +201,8 @@ pub fn refresh_tokens(config: &Config, refresh_token: &str) -> Result<TokenRespo
     })?;
 
     if response.status == 400 || response.status == 401 {
-        return Err(AidError::new(
+        return Err(AidError::with_kind(
+            ErrorKind::SessionInvalid,
             "Refresh failed because the session is no longer valid. Run `aid login` again.",
         ));
     }
@@ -293,9 +302,31 @@ impl CallbackServer {
     }
 
     /// Wait for the browser callback and return the authorization code.
+    ///
+    /// Incoming connections are handled concurrently (up to a small cap) so a
+    /// single slow or trickling client cannot starve the real browser callback.
     pub fn wait_for_code(&self, config: &Config, expected_state: &str) -> Result<String> {
+        struct SlotGuard(Arc<AtomicUsize>);
+        impl Drop for SlotGuard {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+
         let deadline = Instant::now() + config.callback_timeout;
+        let (tx, rx) = mpsc::channel::<CallbackOutcome>();
+        let active = Arc::new(AtomicUsize::new(0));
+        let state = Arc::new(expected_state.to_string());
+
         loop {
+            while let Ok(outcome) = rx.try_recv() {
+                match outcome {
+                    CallbackOutcome::Code(code) => return Ok(code),
+                    CallbackOutcome::Ignored => {}
+                    CallbackOutcome::Failed(message) => return Err(AidError::new(message)),
+                }
+            }
+
             if Instant::now() >= deadline {
                 return Err(AidError::new(format!(
                     "Timed out after {}s waiting for the browser.",
@@ -305,15 +336,38 @@ impl CallbackServer {
 
             match self.listener.accept() {
                 Ok((mut stream, _peer)) => {
-                    stream.set_nonblocking(false)?;
-                    match handle_connection(&mut stream, expected_state, deadline) {
-                        CallbackOutcome::Code(code) => return Ok(code),
-                        CallbackOutcome::Ignored => continue,
-                        CallbackOutcome::Failed(message) => return Err(AidError::new(message)),
+                    let prev = active.fetch_add(1, Ordering::AcqRel);
+                    if prev >= MAX_CONCURRENT_CALLBACKS {
+                        active.fetch_sub(1, Ordering::AcqRel);
+                        respond(&mut stream, 503, &failure_html("Too many requests"));
+                        continue;
                     }
+                    let tx = tx.clone();
+                    let state = Arc::clone(&state);
+                    let guard = SlotGuard(Arc::clone(&active));
+                    let _ = std::thread::spawn(move || {
+                        let _guard = guard;
+                        if stream.set_nonblocking(false).is_err() {
+                            return;
+                        }
+                        let outcome = handle_connection(&mut stream, &state, deadline);
+                        let _ = tx.send(outcome);
+                    });
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(25));
+                    let remaining = deadline
+                        .checked_duration_since(Instant::now())
+                        .unwrap_or(Duration::ZERO)
+                        .min(Duration::from_millis(25));
+                    if let Ok(outcome) = rx.recv_timeout(remaining) {
+                        match outcome {
+                            CallbackOutcome::Code(code) => return Ok(code),
+                            CallbackOutcome::Ignored => {}
+                            CallbackOutcome::Failed(message) => {
+                                return Err(AidError::new(message));
+                            }
+                        }
+                    }
                 }
                 Err(err) => return Err(AidError::new(format!("Callback listener failed: {err}"))),
             }
@@ -441,12 +495,15 @@ fn respond(stream: &mut TcpStream, status: u16, html: &str) {
         200 => "OK",
         400 => "Bad Request",
         404 => "Not Found",
+        503 => "Service Unavailable",
         _ => "Error",
     };
     let response = format!(
         "HTTP/1.1 {status} {reason}\r\n\
          content-type: text/html; charset=utf-8\r\n\
          cache-control: no-store\r\n\
+         content-security-policy: default-src 'none'; style-src 'unsafe-inline'\r\n\
+         referrer-policy: no-referrer\r\n\
          x-content-type-options: nosniff\r\n\
          content-length: {}\r\n\
          connection: close\r\n\r\n{html}",
@@ -479,7 +536,8 @@ fn failure_html(message: &str) -> String {
 /* ── Browser hand-off ───────────────────── */
 
 /// Open `url` in the user's browser, following the same platform rules as v1.
-pub fn open_browser(url: &str) {
+/// Returns `true` when a browser process was launched.
+pub fn open_browser(url: &str) -> bool {
     let browser = std::env::var("BROWSER")
         .ok()
         .map(|value| value.trim().to_string())
@@ -491,39 +549,21 @@ pub fn open_browser(url: &str) {
         ("open".to_string(), vec![url.to_string()])
     } else if cfg!(windows) {
         ("explorer.exe".to_string(), vec![url.to_string()])
-    } else if command_exists("termux-open-url") {
+    } else if crate::util::command_exists("termux-open-url") {
         ("termux-open-url".to_string(), vec![url.to_string()])
-    } else if command_exists("xdg-open") {
+    } else if crate::util::command_exists("xdg-open") {
         ("xdg-open".to_string(), vec![url.to_string()])
     } else {
-        return;
+        return false;
     };
 
-    let _ = Command::new(command)
+    Command::new(command)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
-}
-
-fn command_exists(name: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    for dir in std::env::split_paths(&path) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return true;
-        }
-        #[cfg(windows)]
-        for extension in ["exe", "cmd", "bat"] {
-            if dir.join(format!("{name}.{extension}")).is_file() {
-                return true;
-            }
-        }
-    }
-    false
+        .spawn()
+        .is_ok()
 }
 
 #[cfg(test)]
@@ -580,6 +620,23 @@ mod tests {
         assert_eq!(merged.scope.as_deref(), Some("openid"));
         assert_eq!(merged.token_type.as_deref(), Some("Bearer"));
         assert!(merged.expires_at.unwrap() > crate::util::now_ms());
+    }
+
+    #[test]
+    fn token_response_debug_redacts_secrets_and_clamps_expiry() {
+        let response = TokenResponse {
+            access_token: "secret-at".to_string(),
+            refresh_token: Some("secret-rt".to_string()),
+            id_token: Some("secret-id".to_string()),
+            token_type: Some("Bearer".to_string()),
+            scope: None,
+            expires_in: Some(1e30),
+        };
+        let debug = format!("{response:?}");
+        assert!(!debug.contains("secret-at"));
+        assert!(!debug.contains("secret-rt"));
+        assert!(!debug.contains("secret-id"));
+        assert!(response.expires_at() > crate::util::now_ms());
     }
 
     #[test]

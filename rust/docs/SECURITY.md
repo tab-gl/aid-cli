@@ -24,11 +24,12 @@ rests on the release publisher).
 | State comparison | constant-time equality (`util::constant_time_eq`) |
 | Single-use callback | the listener returns as soon as a valid code arrives and is then dropped |
 | Loopback only | listener bound to `127.0.0.1`, never `0.0.0.0` |
-| No secrets in logs | tokens are never printed; error details pass through `sanitize_detail` (Bearer values, `access_token`/`refresh_token`/`id_token`/`client_secret`/`authorization`/`api_key`/`password` assignments, and URLs are redacted) |
-| Terminal escape protection | `sanitize_detail` drops C0 controls (other than `\r\n\t`, which become spaces), DEL and C1 controls, so a hostile issuer cannot emit cursor moves, title changes or hyperlinks |
-| Restrictive permissions | token and `.aid.json` files `0600`, config directory `0700` (POSIX) |
-| Atomic writes | temp file + `fsync` + atomic replace, `create_new` so an existing temp file is never reused; on Windows the replace uses `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` because `std::fs::rename` refuses to overwrite there |
-| Symlink resistance | token files are read with `symlink_metadata`; symlinks and non-regular files are refused |
+| No secrets in logs | tokens and `TokenResponse` redact fields in `Debug` impls; error details pass through `sanitize_detail` (Bearer/Basic credentials, 17 sensitive key patterns, and URLs are redacted); `config show` and `doctor` redact proxy userinfo |
+| Terminal escape protection | `sanitize_terminal_text` strips ANSI CSI/OSC sequences, C0/C1 controls, and DEL from error details and rendered display output (headers, status messages, fields, tables, boxes) |
+| Restrictive permissions | token and `.aid.json` files `0600`, config directory `0700` (POSIX), applied on open file descriptors before atomic replace |
+| Atomic writes | temp file + `fsync` + atomic replace, `create_new` so an existing temp file is never reused; on Windows `MoveFileExW(MOVEFILE_REPLACE_EXISTING \| MOVEFILE_WRITE_THROUGH)` retries briefly on transient sharing errors and never removes the existing file on failure |
+| Symlink resistance | token, lock, project config, recovery journal, and update cache files are opened with `O_NOFOLLOW` (Unix) / `symlink_metadata` (Windows), regular-file checks, and bounded read caps; `doctor --fix` refuses symlinks |
+| Callback concurrency | `CallbackServer` handles concurrent loopback connections via a bounded 8-worker pool (returning `503` when saturated) so a slow client cannot block the browser redirect; responses set strict `Content-Security-Policy` and `Referrer-Policy` headers |
 | Refresh race protection | in-process mutex + cross-process lock file + re-read after acquiring the lock |
 | URL validation | issuer must be HTTPS (except loopback), with no credentials, query or fragment; API paths are resolved against the issuer origin and containment-checked after normalisation |
 | Update notice | one unauthenticated `GET` per day to the release endpoint (`AIDC_UPDATE_URL` must be HTTPS or loopback). No credentials are sent. Only the `tag_name` field is read, validated as `x.y.z`, and cached; nothing is downloaded or executed. Never runs with `--json` or without a terminal. |
@@ -66,6 +67,7 @@ Include the version (`aid --version`), the platform and a reproduction.
   `AIDC_CA_BUNDLE` yet. Workaround for the Android SDK: download
   `library-release.aar` manually and place it in `libs/` — `setup`'s inspection
   verifies the pinned hash.
-- Terminal escape injection from API error text is now stripped (see above), but
-  *other* untrusted text (app names, client names, descriptions) is printed
-  verbatim, as in v1. Treat a hostile issuer's data as hostile.
+- Terminal escape sequences and C0/C1 control characters are stripped from both
+  API error text and formatted CLI output via `sanitize_terminal_text`; still
+  treat untrusted remote values with caution when piping `--json` into tools or
+  shells.
