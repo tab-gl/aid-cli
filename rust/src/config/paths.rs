@@ -57,9 +57,14 @@ pub fn config_dir_from(lookup: impl Fn(&str) -> Option<PathBuf>) -> Result<PathB
     Ok(base.join("aidc"))
 }
 
-/// Path of the stored token file.
+/// Path of the stored token file for the active profile.
 pub fn tokens_file() -> Result<PathBuf> {
-    Ok(config_dir()?.join("tokens.json"))
+    let dir = config_dir()?;
+    let active = crate::config::profiles::active_name_best_effort(&dir);
+    Ok(crate::config::profiles::tokens_file_for(
+        &dir,
+        active.as_deref(),
+    ))
 }
 
 /// Path of the update-check cache file.

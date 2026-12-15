@@ -259,9 +259,15 @@ pub fn detect_install_source(exe: Option<&std::path::Path>) -> &'static str {
     } else if lower.contains("/cellar/aid-cli/")
         || lower.contains("/homebrew/cellar/aid-cli/")
         || lower.contains("/linuxbrew/cellar/aid-cli/")
+        || lower.contains("/cellar/aid/")
+        || lower.contains("/homebrew/cellar/aid/")
+        || lower.contains("/linuxbrew/cellar/aid/")
     {
         "homebrew"
-    } else if lower.contains("/scoop/apps/aid-cli/") || lower.contains("/scoop/shims/") {
+    } else if lower.contains("/scoop/apps/aid-cli/")
+        || lower.contains("/scoop/apps/aid/")
+        || lower.contains("/scoop/shims/")
+    {
         "scoop"
     } else {
         "standalone"

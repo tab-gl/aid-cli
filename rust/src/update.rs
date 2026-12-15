@@ -82,6 +82,54 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     }
 }
 
+/// Compare two semver strings (with optional leading `v` and optional
+/// `-prerelease` identifiers) using SemVer 2.0 precedence (`2.1.0 > 2.1.0-rc.2
+/// > 2.1.0-rc.1 > 2.1.0-beta.1 > 2.0.9`).
+pub fn compare_semver(left: &str, right: &str) -> Option<std::cmp::Ordering> {
+    let parse_full = |raw: &str| -> Option<((u64, u64, u64), Option<Vec<String>>)> {
+        let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+        let without_build = trimmed.split('+').next()?;
+        let (core, pre) = match without_build.split_once('-') {
+            Some((core, pre)) if !pre.is_empty() => {
+                (core, Some(pre.split('.').map(str::to_string).collect()))
+            }
+            Some(_) => return None,
+            None => (without_build, None),
+        };
+        Some((parse_version(core)?, pre))
+    };
+
+    let (l_core, l_pre) = parse_full(left)?;
+    let (r_core, r_pre) = parse_full(right)?;
+    if l_core != r_core {
+        return Some(l_core.cmp(&r_core));
+    }
+    Some(match (l_pre, r_pre) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (Some(la), Some(rb)) => {
+            for (a, b) in la.iter().zip(rb.iter()) {
+                let ord = match (a.parse::<u64>(), b.parse::<u64>()) {
+                    (Ok(na), Ok(nb)) => na.cmp(&nb),
+                    (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                    (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                    (Err(_), Err(_)) => a.cmp(b),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return Some(ord);
+                }
+            }
+            la.len().cmp(&rb.len())
+        }
+    })
+}
+
+/// True when `candidate` (stable or prerelease) is strictly newer than `current`.
+pub fn is_newer_any(candidate: &str, current: &str) -> bool {
+    compare_semver(candidate, current) == Some(std::cmp::Ordering::Greater)
+}
+
 /// The notice to show, if `latest` is newer than `current`.
 pub fn notice(current: &str, latest: &str) -> Option<String> {
     if !is_newer(latest, current) {
