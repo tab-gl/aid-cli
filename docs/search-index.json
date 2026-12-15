@@ -1,0 +1,440 @@
+{
+  "schema_version": 1,
+  "version": "2.1.0",
+  "records": [
+    {
+      "id": "index#ace-id-cli-v2-1-0",
+      "slug": "index",
+      "title": "Ace ID CLI",
+      "section": "Ace ID CLI (`v2.1.0`)",
+      "content": "aid (also installed under the compatibility aliases ace-id and aidc) is a native Rust command-line interface for the Ace Identity Console. It runs with no Node.js runtime dependency, starts in under a millisecond for local commands, and preserves full scripting compatibility."
+    },
+    {
+      "id": "index#key-capabilities",
+      "slug": "index",
+      "title": "Ace ID CLI",
+      "section": "Key Capabilities",
+      "content": "- **Authentication:** Browser OAuth 2.0 + PKCE (aid login), automatic token refresh, aid whoami, aid test-auth, and aid logout. - **Projects & Setup:** Guided interactive setup wizard with back/cancel navigation (aid setup --interactive), deterministic non-interactive CI setup (aid setup), aid link, aid sync, and the multi-project registry (aid project). - **SDK Management:** Uses the renamed **ace-id** JavaScript/TypeScript SDK package and supports exact-version installs and per-project pinning (aid sdk status install pin unpin upgrade repair), plus SHA-256-verified Android .aar installs. - **Named Profiles:** Isolated credentials and environment overrides via aid config profile, AIDC_PROFILE, or --profile <name>. - **Diagnostics & Recovery:** Read-only aid doctor with --fix --dry-run repair previews and secret-safe --report output, aid network diagnose, aid migrate for legacy ace-id-cli / ace-id-sdk transitions, and aid upgrade --rollback. - **Discovery & Accessibility:** Interactive"
+    },
+    {
+      "id": "index#quick-links",
+      "slug": "index",
+      "title": "Ace ID CLI",
+      "section": "Quick Links",
+      "content": "- Installation - Getting Started - Command Reference - Profiles & Projects - SDK Management - Migration Guide - Troubleshooting - Rollback & Recovery"
+    },
+    {
+      "id": "installation#installation",
+      "slug": "installation",
+      "title": "Installation",
+      "section": "Installation",
+      "content": "aid 2.1.0 ships prebuilt native binaries for 10 targets (Linux, macOS, Windows including ARM64, and Android/Termux), plus npm and Cargo packages."
+    },
+    {
+      "id": "installation#npm-recommended-for-js-ts-teams",
+      "slug": "installation",
+      "title": "Installation",
+      "section": "npm (recommended for JS/TS teams)",
+      "content": "npm install -g @tab-gl/aid-cli Exposes aid, ace-id, and aidc and executes the bundled native binary for your platform."
+    },
+    {
+      "id": "installation#cargo-from-crates-io",
+      "slug": "installation",
+      "title": "Installation",
+      "section": "Cargo (from crates.io)",
+      "content": "Requires Rust 1.88 or newer: cargo install aid-cli --locked"
+    },
+    {
+      "id": "installation#homebrew-macos-linux",
+      "slug": "installation",
+      "title": "Installation",
+      "section": "Homebrew (macOS / Linux)",
+      "content": "brew install aid # Upgrade later: brew upgrade aid"
+    },
+    {
+      "id": "installation#scoop-windows",
+      "slug": "installation",
+      "title": "Installation",
+      "section": "Scoop (Windows)",
+      "content": "scoop install aid # Upgrade later: scoop update aid"
+    },
+    {
+      "id": "installation#standalone-verified-binaries",
+      "slug": "installation",
+      "title": "Installation",
+      "section": "Standalone Verified Binaries",
+      "content": "Download the binary for your target along with SHA256SUMS from GitHub Releases: Platform Architecture Asset name Linux (glibc) x86_64 aid-x86_64-unknown-linux-gnu Linux (glibc) ARM64 aid-aarch64-unknown-linux-gnu Linux (glibc) ARMv7 aid-armv7-unknown-linux-gnueabihf macOS Apple Silicon (ARM64) aid-aarch64-apple-darwin macOS Intel (x86_64) aid-x86_64-apple-darwin Windows x86_64 aid-x86_64-pc-windows-msvc.exe Windows ARM64 aid-aarch64-pc-windows-msvc.exe Android (Termux) ARM64 aid-aarch64-linux-android Android (Termux) ARMv7 aid-armv7-linux-androideabi Android (Termux) x86_64 aid-x86_64-linux-android"
+    },
+    {
+      "id": "installation#linux-macos-verification",
+      "slug": "installation",
+      "title": "Installation",
+      "section": "Linux / macOS verification",
+      "content": "ASSET=aid-x86_64-unknown-linux-gnu curl -fLO \"https://github.com/tab-gl/aid-cli/releases/download/v2.1.0/${ASSET}\" curl -fLO \"https://github.com/tab-gl/aid-cli/releases/download/v2.1.0/SHA256SUMS\" grep \" ${ASSET}$\" SHA256SUMS sha256sum -c - chmod +x \"${ASSET}\" sudo mv \"${ASSET}\" /usr/local/bin/aid On macOS, substitute shasum -a 256 -c -."
+    },
+    {
+      "id": "installation#android-termux",
+      "slug": "installation",
+      "title": "Installation",
+      "section": "Android (Termux)",
+      "content": "curl -fL https://github.com/tab-gl/aid-cli/releases/download/v2.1.0/aid-aarch64-linux-android -o \"$PREFIX/bin/aid\" chmod +x \"$PREFIX/bin/aid\""
+    },
+    {
+      "id": "installation#verify-installation",
+      "slug": "installation",
+      "title": "Installation",
+      "section": "Verify Installation",
+      "content": "aid --version # ace-id 2.1.0 aid doctor --offline"
+    },
+    {
+      "id": "installation#shell-completions",
+      "slug": "installation",
+      "title": "Installation",
+      "section": "Shell Completions",
+      "content": "# Bash aid completions bash > ~/.local/share/bash-completion/completions/aid # Zsh aid completions zsh > ~/.zfunc/_aid # Fish aid completions fish > ~/.config/fish/completions/aid.fish # PowerShell aid completions powershell Out-String Invoke-Expression"
+    },
+    {
+      "id": "getting-started#1-sign-in",
+      "slug": "getting-started",
+      "title": "Getting Started",
+      "section": "1. Sign In",
+      "content": "Authenticate via browser OAuth 2.0 + PKCE: aid login aid whoami Tokens are saved locally with owner-only permissions (0600 on Unix) inside your platform configuration directory (aid config path)."
+    },
+    {
+      "id": "getting-started#interactive-wizard-recommended-locally",
+      "slug": "getting-started",
+      "title": "Getting Started",
+      "section": "Interactive Wizard (recommended locally)",
+      "content": "Inside your application directory: aid setup --interactive The wizard detects your framework, checks authentication, guides you through project name, redirect URI, and OAuth scopes (supporting Enter for defaults, back to step backward, and cancel to abort), creates the application and OAuth client, installs or verifies the SDK, and writes .aid.json."
+    },
+    {
+      "id": "getting-started#non-interactive-setup-ci-scripts",
+      "slug": "getting-started",
+      "title": "Getting Started",
+      "section": "Non-Interactive Setup (CI / scripts)",
+      "content": "aid setup \\ --name my-web-app \\ --redirect http://localhost:3000/callback \\ --scope openid --scope profile --scope email"
+    },
+    {
+      "id": "getting-started#3-inspect-or-pin-the-sdk",
+      "slug": "getting-started",
+      "title": "Getting Started",
+      "section": "3. Inspect or Pin the SDK",
+      "content": "aid sdk status aid sdk pin 0.2.5 JavaScript/TypeScript projects use the ace-id npm package."
+    },
+    {
+      "id": "getting-started#4-verify-everything",
+      "slug": "getting-started",
+      "title": "Getting Started",
+      "section": "4. Verify Everything",
+      "content": "aid test-auth aid doctor If you already have an application in Ace ID, attach it directly instead of creating a new one: aid link <app_id> aid sync --dry-run"
+    },
+    {
+      "id": "getting-started#5-explore-commands",
+      "slug": "getting-started",
+      "title": "Getting Started",
+      "section": "5. Explore Commands",
+      "content": "Run aid with no arguments in an interactive terminal to open the compact status dashboard and searchable command launcher, or use: aid search proxy aid examples sdk"
+    },
+    {
+      "id": "commands#command-reference",
+      "slug": "commands",
+      "title": "Command Reference",
+      "section": "Command Reference",
+      "content": "Canonical binary: aid (aliases: ace-id, aidc). Every command and subcommand accepts --help / -h."
+    },
+    {
+      "id": "commands#global-flags",
+      "slug": "commands",
+      "title": "Command Reference",
+      "section": "Global Flags",
+      "content": "Flag Description -q, --quiet Suppress informational output and update notices --verbose Show detailed evidence and documentation URLs on errors --no-interactive Disable prompts and interactive menus (also --non-interactive) --ascii Use ASCII-only status indicators and table borders --screen-reader Plain, unstyled, screen-reader-friendly output (implies --ascii) --profile <name> Override the active configuration profile for one invocation -v, --version Print ace-id 2.1.0 -h, --help Print command help Pass -- to stop global flag parsing for remaining positional arguments. Environment variables: NO_COLOR, TERM=dumb, AIDC_PROFILE, AIDC_ERROR_FORMAT=json, AIDC_NO_UPDATE_CHECK."
+    },
+    {
+      "id": "commands#authentication",
+      "slug": "commands",
+      "title": "Command Reference",
+      "section": "Authentication",
+      "content": "Command Summary aid login Sign in using browser OAuth 2.0 + PKCE aid logout Delete saved session tokens for the active profile aid whoami [--json] Show the currently signed-in account aid test-auth [--json] Verify that the active session is accepted by the issuer"
+    },
+    {
+      "id": "commands#projects",
+      "slug": "commands",
+      "title": "Command Reference",
+      "section": "Projects",
+      "content": "Command Summary aid setup [--interactive] [--name <n>] [--redirect <uri>] [--scope <s>] [--force] [--recover] Detect, configure, and link a project (alias: init) aid link <app_id> [--client <client_id>] [--force] Link an existing application to the current folder aid sync [<app_id>] [--dry-run] [--json] Preview or reconcile .aid.json with remote metadata aid project list [--json] List registered projects and link health aid project current [--json] Show the current-directory or active registered project aid project switch <name\\ path> [--print-path] [--force] [--json] Validate and switch the active project aid project add [path] [--name <name>] [--json] Register a folder containing .aid.json aid project remove <name\\ path> [--json] Remove a project from the local registry aid project prune [--dry-run] [--json] Remove stale/missing registry entries aid apps <list\\ create\\ get\\ update\\ delete> Manage Ace ID applications (alias: app)"
+    },
+    {
+      "id": "commands#sdk-management",
+      "slug": "commands",
+      "title": "Command Reference",
+      "section": "SDK Management",
+      "content": "Command Summary aid sdk status [--json] Inspect detected SDK, version compatibility, pin, legacy status, and checksums aid sdk install [<version>] [--force] Install the project SDK (optionally at an exact version) aid sdk pin <version> [--json] Record sdk_pin in .aid.json aid sdk unpin [--json] Remove sdk_pin from .aid.json aid sdk upgrade [--force] Upgrade the project SDK (alias: update; respects sdk_pin unless --force) aid sdk repair Restore a missing, mismatched, or corrupted SDK installation"
+    },
+    {
+      "id": "commands#api-clients",
+      "slug": "commands",
+      "title": "Command Reference",
+      "section": "API Clients",
+      "content": "Command Summary aid clients list [--search <q>] [--limit <n>] [--json] List OAuth clients aid clients create --name <n> --redirect <uri> [--public] Create an OAuth client aid clients get <client_id> [--json] Inspect one OAuth client aid clients delete <client_id> Delete an OAuth client aid clients rotate-secret <client_id> Rotate a client secret"
+    },
+    {
+      "id": "commands#configuration",
+      "slug": "commands",
+      "title": "Command Reference",
+      "section": "Configuration",
+      "content": "Command Summary aid config show [--json] Show effective config, active profile, sources, and redacted proxy settings aid config validate [--json] Validate env vars, profiles.json, proxy URLs, and .aid.json aid config path [--json] Print configuration directory and file paths aid config profile <list\\ current\\ show\\ create\\ use\\ delete> Manage named profiles and isolated token files aid completions <bash\\ zsh\\ fish\\ powershell> Generate shell completion scripts aid suggest [tokens...] [--json] Print context-aware completion suggestions"
+    },
+    {
+      "id": "commands#diagnostics",
+      "slug": "commands",
+      "title": "Command Reference",
+      "section": "Diagnostics",
+      "content": "Command Summary aid doctor [--offline] [--json] [--verbose] [--fix] [--dry-run] [--yes] [--report] [--check <cat>] Run 9-category health checks, preview repairs, or emit Markdown reports aid network diagnose [--host <url>] [--timeout <ms>] [--json] Check URL, redacted proxy, DNS, TCP, TLS/discovery, and /me reachability"
+    },
+    {
+      "id": "commands#maintenance-discovery",
+      "slug": "commands",
+      "title": "Command Reference",
+      "section": "Maintenance & Discovery",
+      "content": "Command Summary aid upgrade [--check] [--channel stable\\ next] [--version <x.y.z>] [--rollback] [--yes] [--offline] [--json] Check for, install, or roll back CLI releases aid migrate [status\\ apply] [--dry-run] [--yes] [--json] Inspect and migrate legacy ace-id-cli / ace-id-sdk state aid cache status [--json] Show cached update metadata and temp files aid cache clean [--update] [--all] [--dry-run] [--json] Clean cached files without touching tokens or .aid.json aid menu Open the categorized command menu / interactive dashboard aid search <keyword> [--json] Search commands, keywords, and workflow examples aid examples [topic] [--json] Display categorized, copy-ready workflow examples"
+    },
+    {
+      "id": "commands#json-error-contracts",
+      "slug": "commands",
+      "title": "Command Reference",
+      "section": "JSON & Error Contracts",
+      "content": "- Every --json response includes \"schema_version\": 1 and emits zero ANSI escape codes. - Exit code 0 indicates success; 1 indicates failure. - Set AIDC_ERROR_FORMAT=json to receive structured errors on stderr: { \"schema_version\": 1, \"error\": { \"code\": \"CLI_UNKNOWN_COMMAND\", \"title\": \"Unknown command\", \"message\": \"Unknown command: doctr\", \"suggestion\": \"Did you mean aid doctor?\", \"hint_command\": \"aid doctor --help\", \"doc_url\": \"https://docs.ace-base.cc/cli/troubleshooting#unknown-command\" } }"
+    },
+    {
+      "id": "profiles-and-projects#named-configuration-profiles",
+      "slug": "profiles-and-projects",
+      "title": "Profiles & Projects",
+      "section": "Named Configuration Profiles",
+      "content": "Profiles store non-secret overrides (issuer, client_id, callback_port, scopes) in <config_dir>/profiles.json and isolate OAuth tokens inside separate directories: - default profile: <config_dir>/tokens.json (unchanged from v1/v2.0) - Named profile <name>: <config_dir>/profiles/<name>/tokens.json"
+    },
+    {
+      "id": "profiles-and-projects#precedence",
+      "slug": "profiles-and-projects",
+      "title": "Profiles & Projects",
+      "section": "Precedence",
+      "content": "1. Explicit environment variables (AIDC_ISSUER, AIDC_CLIENT_ID, AIDC_PORT, ...) 2. Active profile (--profile <name> > AIDC_PROFILE > profiles.json active) 3. Built-in defaults"
+    },
+    {
+      "id": "profiles-and-projects#common-commands",
+      "slug": "profiles-and-projects",
+      "title": "Profiles & Projects",
+      "section": "Common Commands",
+      "content": "# Create a staging profile and activate it aid config profile create staging \\ --issuer https://staging.identity.example \\ --port 9090 \\ --use # Sign in only inside the staging profile aid login # Run a single command against default without switching aid --profile default whoami # Switch back or inspect all profiles aid config profile list aid config profile use default # Delete a profile (add --purge-tokens to remove its token directory) aid config profile delete staging --purge-tokens Profile names must be lowercase/alphanumeric with - or _, cannot equal default, and reject path separators or traversal segments."
+    },
+    {
+      "id": "profiles-and-projects#multi-project-registry",
+      "slug": "profiles-and-projects",
+      "title": "Profiles & Projects",
+      "section": "Multi-Project Registry",
+      "content": "aid setup and aid link automatically register each project in <config_dir>/projects.json. You can also manage entries manually: aid project add ./apps/web --name web aid project list aid project current"
+    },
+    {
+      "id": "profiles-and-projects#switching-projects",
+      "slug": "profiles-and-projects",
+      "title": "Profiles & Projects",
+      "section": "Switching Projects",
+      "content": "Because a child process cannot mutate its parent shell's working directory, aid project switch records the active entry and prints a shell cd helper (or the raw path with --print-path): aid project switch web cd \"$(aid project switch web --print-path)\""
+    },
+    {
+      "id": "profiles-and-projects#stale-link-recovery",
+      "slug": "profiles-and-projects",
+      "title": "Profiles & Projects",
+      "section": "Stale Link Recovery",
+      "content": "aid project list checks whether each directory exists, contains a valid .aid.json, and matches the active issuer. Switching to a missing or invalid project is refused unless --force is passed. Clean up stale entries with: aid project prune --dry-run aid project prune"
+    },
+    {
+      "id": "sdk#package-rename-ace-id-sdk-ace-id",
+      "slug": "sdk",
+      "title": "SDK Management",
+      "section": "Package Rename (`ace-id-sdk` \u2192 `ace-id`)",
+      "content": "Starting in 2.1.0, the canonical JavaScript/TypeScript SDK package is **ace-id** (replacing ace-id-sdk). Existing projects that still reference ace-id-sdk are detected automatically by aid sdk status, aid doctor, and aid migrate."
+    },
+    {
+      "id": "sdk#inspecting-status",
+      "slug": "sdk",
+      "title": "SDK Management",
+      "section": "Inspecting Status",
+      "content": "aid sdk status aid sdk status --json Reports detected framework, package manager (npm, pnpm, yarn, or bun), declared vs. installed version, active sdk_pin, legacy_sdk_detected, and Android SHA-256 checksum status."
+    },
+    {
+      "id": "sdk#installing-pinning-versions",
+      "slug": "sdk",
+      "title": "SDK Management",
+      "section": "Installing & Pinning Versions",
+      "content": "# Install the latest SDK (or the version pinned in .aid.json if set) aid sdk install # Install an exact version (uses --save-exact / --exact) aid sdk install 0.2.5 # Pin the project in .aid.json aid sdk pin 0.2.5 # Remove the pin aid sdk unpin When sdk_pin is set in .aid.json: - aid sdk install (with no version argument) installs the pinned version. - aid sdk status and aid doctor flag drift if the installed version differs from sdk_pin. - aid sdk upgrade (alias aid sdk update) refuses to upgrade past the pin unless you pass --force or run aid sdk unpin."
+    },
+    {
+      "id": "sdk#repairing-a-broken-sdk",
+      "slug": "sdk",
+      "title": "SDK Management",
+      "section": "Repairing a Broken SDK",
+      "content": "aid sdk repair Restores missing or mismatched JS dependencies via the detected package manager or re-downloads and verifies the Android .aar."
+    },
+    {
+      "id": "sdk#android-sdk-verification",
+      "slug": "sdk",
+      "title": "SDK Management",
+      "section": "Android SDK Verification",
+      "content": "Android projects download library-release.aar from tab-gl/aid-sdk release 1.1 and verify its pinned SHA-256 digest before placing it in app/libs/. Unverified Android SDK versions are rejected by aid sdk install <ver> and aid sdk pin <ver>."
+    },
+    {
+      "id": "examples#workflow-examples",
+      "slug": "examples",
+      "title": "Examples",
+      "section": "Workflow Examples",
+      "content": "You can also view these offline inside your terminal with aid examples [topic]."
+    },
+    {
+      "id": "examples#daily-development",
+      "slug": "examples",
+      "title": "Examples",
+      "section": "Daily Development",
+      "content": "# Open interactive dashboard & searchable command menu aid # Search commands by keyword aid search pin # Chain login and listing apps sequentially (stops on first error) aid login \\; aid apps list"
+    },
+    {
+      "id": "examples#staging-production-profiles",
+      "slug": "examples",
+      "title": "Examples",
+      "section": "Staging & Production Profiles",
+      "content": "aid config profile create prod --issuer https://identity.example.com aid config profile create staging --issuer https://staging.identity.example.com aid --profile staging login aid --profile prod doctor --offline"
+    },
+    {
+      "id": "examples#safe-diagnostics-bug-reports",
+      "slug": "examples",
+      "title": "Examples",
+      "section": "Safe Diagnostics & Bug Reports",
+      "content": "# Preview exact local repairs without modifying any file aid doctor --fix --dry-run # Print a secret-safe Markdown block for GitHub issues aid doctor --report # Diagnose corporate proxy, DNS, TLS, and /me reachability aid network diagnose --timeout 5000"
+    },
+    {
+      "id": "examples#ci-scripting",
+      "slug": "examples",
+      "title": "Examples",
+      "section": "CI & Scripting",
+      "content": "# Zero-ANSI, machine-readable output with structured JSON errors export AIDC_ERROR_FORMAT=json export NO_COLOR=1 aid --no-interactive --quiet config validate --json aid --no-interactive doctor --offline --json aid --no-interactive cache clean --dry-run --json"
+    },
+    {
+      "id": "examples#update-channels",
+      "slug": "examples",
+      "title": "Examples",
+      "section": "Update Channels",
+      "content": "# Check stable releases (default) aid upgrade --check # Check prerelease candidates (SemVer 2.0 ordering, excludes drafts) aid upgrade --channel next --check # Install a specific version without prompting aid upgrade --version 2.1.0 --yes"
+    },
+    {
+      "id": "examples#accessibility",
+      "slug": "examples",
+      "title": "Examples",
+      "section": "Accessibility",
+      "content": "# ASCII-only glyphs and borders aid --ascii doctor --offline # Plain, unstyled screen-reader-friendly output aid --screen-reader doctor --offline"
+    },
+    {
+      "id": "migration#migrating-from-ace-id-cli-v1-to-tab-gl-aid-cli",
+      "slug": "migration",
+      "title": "Migration Guide",
+      "section": "Migrating from `ace-id-cli` (v1) to `@tab-gl/aid-cli",
+      "content": "v1 and v2 both store default sessions in <config_dir>/aidc/tokens.json, so your login is preserved automatically. 1. Remove the legacy npm package and install @tab-gl/aid-cli: npm uninstall -g ace-id-cli npm install -g @tab-gl/aid-cli aid --version # ace-id 2.1.0 2. Inspect for any legacy binaries, legacy config directories (ace-id, ace-id-cli, ~/.ace-id), or leftover upgrade temp files: aid migrate status aid migrate apply --dry-run aid migrate apply"
+    },
+    {
+      "id": "migration#safety-guarantees",
+      "slug": "migration",
+      "title": "Migration Guide",
+      "section": "Safety Guarantees",
+      "content": "- aid migrate is read-only unless apply is passed without --dry-run. - Symlinks are refused. - An existing aidc/tokens.json is **never** overwritten. - Legacy config directories are copied, not deleted."
+    },
+    {
+      "id": "migration#migrating-from-ace-id-sdk-to-ace-id",
+      "slug": "migration",
+      "title": "Migration Guide",
+      "section": "Migrating from `ace-id-sdk` to `ace-id",
+      "content": "1. Update .aid.json automatically: aid migrate apply 2. Replace the dependency in package.json (use your project's package manager): npm uninstall ace-id-sdk && npm install ace-id # or: pnpm remove ace-id-sdk && pnpm add ace-id # or: yarn remove ace-id-sdk && yarn add ace-id # or: bun remove ace-id-sdk && bun add ace-id 3. Update import specifiers in your application source from ace-id-sdk to ace-id, then verify: aid sdk status aid doctor"
+    },
+    {
+      "id": "troubleshooting#troubleshooting",
+      "slug": "troubleshooting",
+      "title": "Troubleshooting",
+      "section": "Troubleshooting",
+      "content": "Start with a full diagnostic snapshot (strictly read-only): aid doctor --verbose When opening an issue, generate a copyable, secret-safe Markdown block: aid doctor --report"
+    },
+    {
+      "id": "troubleshooting#repair-preview-aid-doctor-fix",
+      "slug": "troubleshooting",
+      "title": "Troubleshooting",
+      "section": "Repair Preview (`aid doctor --fix`)",
+      "content": "Always inspect planned repairs before applying them: aid doctor --fix --dry-run aid doctor --fix # prompts for confirmation on interactive terminals aid doctor --fix --yes # non-interactive approval aid doctor --fix only applies safe, reversible local changes (file/directory permissions, removing leftover *.tmp files, and deleting corrupt update-check.json). It refuses symlinks and never deletes tokens.json."
+    },
+    {
+      "id": "troubleshooting#auth-required-session-expired",
+      "slug": "troubleshooting",
+      "title": "Troubleshooting",
+      "section": "AUTH_REQUIRED` / `SESSION_EXPIRED",
+      "content": "- Run aid login to sign in or refresh your session. - Confirm you are on the intended profile (aid config profile current)."
+    },
+    {
+      "id": "troubleshooting#network-error-network-timeout",
+      "slug": "troubleshooting",
+      "title": "Troubleshooting",
+      "section": "NETWORK_ERROR` / `NETWORK_TIMEOUT",
+      "content": "Run targeted network diagnostics: aid network diagnose --timeout 10000 - Proxy credentials in HTTPS_PROXY / HTTP_PROXY are redacted automatically. - aid verifies TLS against bundled webpki-roots; corporate TLS-intercepting proxies that re-sign traffic with a private CA are not trusted."
+    },
+    {
+      "id": "troubleshooting#config-invalid-invalid-json",
+      "slug": "troubleshooting",
+      "title": "Troubleshooting",
+      "section": "CONFIG_INVALID` / `INVALID_JSON",
+      "content": "Validate environment variables, profiles.json, proxy URLs, and .aid.json: aid config validate --json"
+    },
+    {
+      "id": "troubleshooting#sdk-error",
+      "slug": "troubleshooting",
+      "title": "Troubleshooting",
+      "section": "SDK_ERROR",
+      "content": "- Check declared vs. installed vs. pinned versions: aid sdk status. - If blocked by sdk_pin, run aid sdk unpin or pass --force to aid sdk upgrade. - If ace-id-sdk is detected, run aid migrate status. - Reinstall/verify with aid sdk repair."
+    },
+    {
+      "id": "troubleshooting#checksum-mismatch",
+      "slug": "troubleshooting",
+      "title": "Troubleshooting",
+      "section": "CHECKSUM_MISMATCH",
+      "content": "A downloaded standalone CLI binary or Android .aar did not match its expected SHA-256 digest. The existing installation was left untouched. Retry from a trusted network and confirm no proxy altered the response."
+    },
+    {
+      "id": "troubleshooting#cli-unknown-command",
+      "slug": "troubleshooting",
+      "title": "Troubleshooting",
+      "section": "CLI_UNKNOWN_COMMAND",
+      "content": "Check aid --help, aid search <keyword>, or aid menu."
+    },
+    {
+      "id": "rollback#standalone-binary-rollback",
+      "slug": "rollback",
+      "title": "Rollback & Recovery",
+      "section": "Standalone Binary Rollback",
+      "content": "During aid upgrade, standalone binaries are verified against SHA256SUMS, staged to .aid-upgrade-<nonce>.tmp, and backed up to .aid-backup-<nonce>.tmp before atomic replacement. Failed replacements automatically restore the backup. To inspect or trigger rollback manually: aid migrate status aid upgrade --rollback # preview available backup aid upgrade --rollback --yes # restore backup binary aid --version If no local backup file exists, download the previous verified binary and SHA256SUMS from GitHub Releases, verify with sha256sum -c, and replace the aid executable."
+    },
+    {
+      "id": "rollback#package-manager-rollback",
+      "slug": "rollback",
+      "title": "Rollback & Recovery",
+      "section": "Package-Manager Rollback",
+      "content": "Package manager Rollback command npm npm install -g @tab-gl/aid-cli@<previous-version> Cargo cargo install aid-cli --locked --version <previous-version> --force Scoop scoop reset aid@<previous-version> Homebrew Reinstall the previous aid formula version (brew pin aid)"
+    },
+    {
+      "id": "rollback#interrupted-aid-setup",
+      "slug": "rollback",
+      "title": "Rollback & Recovery",
+      "section": "Interrupted `aid setup",
+      "content": "aid setup --recover # Non-interactive / CI: aid setup --recover --force"
+    },
+    {
+      "id": "rollback#corrupt-local-files",
+      "slug": "rollback",
+      "title": "Rollback & Recovery",
+      "section": "Corrupt Local Files",
+      "content": "CLI upgrades never alter tokens.json, profile tokens, profiles.json, projects.json, or .aid.json. Run aid config validate --json and aid doctor --fix --dry-run to inspect and safely repair local state."
+    }
+  ]
+}

@@ -1,0 +1,411 @@
+{
+  "schema_version": 1,
+  "version": "2.1.0",
+  "commands": [
+    {
+      "command": "",
+      "category": "",
+      "summary": "",
+      "usage": "",
+      "keywords": [],
+      "examples": []
+    },
+    {
+      "command": "login",
+      "category": "Authentication",
+      "summary": "Sign in to Ace ID using browser OAuth 2.0 + PKCE",
+      "usage": "aid login",
+      "keywords": [
+        "auth",
+        "signin",
+        "sign-in",
+        "oauth",
+        "pkce",
+        "token",
+        "session"
+      ],
+      "examples": [
+        "aid login",
+        "aid --profile staging login"
+      ]
+    },
+    {
+      "command": "logout",
+      "category": "Authentication",
+      "summary": "Delete the saved session tokens for the active profile",
+      "usage": "aid logout",
+      "keywords": [
+        "auth",
+        "signout",
+        "sign-out",
+        "revoke",
+        "token",
+        "clear"
+      ],
+      "examples": [
+        "aid logout",
+        "aid --profile staging logout"
+      ]
+    },
+    {
+      "command": "whoami",
+      "category": "Authentication",
+      "summary": "Display the currently signed-in account",
+      "usage": "aid whoami [--json]",
+      "keywords": [
+        "auth",
+        "user",
+        "account",
+        "me",
+        "identity",
+        "email"
+      ],
+      "examples": [
+        "aid whoami",
+        "aid whoami --json"
+      ]
+    },
+    {
+      "command": "test-auth",
+      "category": "Authentication",
+      "summary": "Verify that the active session is accepted by the issuer",
+      "usage": "aid test-auth [--json]",
+      "keywords": [
+        "auth",
+        "verify",
+        "check",
+        "session",
+        "token"
+      ],
+      "examples": [
+        "aid test-auth",
+        "aid test-auth --json"
+      ]
+    },
+    {
+      "command": "setup",
+      "category": "Projects",
+      "summary": "Detect, configure, and link a project (wizard with --interactive)",
+      "usage": "aid setup [--interactive] [--name <n>] [--redirect <uri>] [--force] [--recover]",
+      "keywords": [
+        "init",
+        "wizard",
+        "configure",
+        "bootstrap",
+        "onboarding",
+        "recover"
+      ],
+      "examples": [
+        "aid setup --interactive",
+        "aid setup --name my-app --redirect http://localhost:3000/callback",
+        "aid setup --recover --force"
+      ]
+    },
+    {
+      "command": "link",
+      "category": "Projects",
+      "summary": "Link an existing Ace ID application to the current folder",
+      "usage": "aid link <app_id> [--client <client_id>] [--force]",
+      "keywords": [
+        "project",
+        "connect",
+        "aid.json",
+        "app",
+        "relink"
+      ],
+      "examples": [
+        "aid link app_123",
+        "aid link app_123 --client cli_456 --force"
+      ]
+    },
+    {
+      "command": "sync",
+      "category": "Projects",
+      "summary": "Preview or reconcile .aid.json with remote application metadata",
+      "usage": "aid sync [<app_id>] [--dry-run] [--json]",
+      "keywords": [
+        "project",
+        "pull",
+        "refresh",
+        "diff",
+        "metadata"
+      ],
+      "examples": [
+        "aid sync --dry-run",
+        "aid sync --json"
+      ]
+    },
+    {
+      "command": "project",
+      "category": "Projects",
+      "summary": "List, inspect, switch, register, or prune local projects",
+      "usage": "aid project <list|current|switch|add|remove|prune>",
+      "keywords": [
+        "workspace",
+        "switch",
+        "current",
+        "list",
+        "stale",
+        "prune"
+      ],
+      "examples": [
+        "aid project list",
+        "aid project switch web-app",
+        "cd \"$(aid project switch web-app --print-path)\"",
+        "aid project prune --dry-run"
+      ]
+    },
+    {
+      "command": "apps",
+      "category": "Projects",
+      "summary": "Create, list, inspect, update, or delete Ace ID applications",
+      "usage": "aid apps <list|create|get|update|delete>",
+      "keywords": [
+        "app",
+        "application",
+        "crud",
+        "list",
+        "create"
+      ],
+      "examples": [
+        "aid apps list --json",
+        "aid apps create --name \"Web Portal\""
+      ]
+    },
+    {
+      "command": "sdk",
+      "category": "SDK management",
+      "summary": "Inspect, install, pin, unpin, upgrade, or repair the project SDK",
+      "usage": "aid sdk <status|install|pin|unpin|upgrade|repair>",
+      "keywords": [
+        "ace-id",
+        "package",
+        "pin",
+        "unpin",
+        "version",
+        "android",
+        "aar",
+        "install"
+      ],
+      "examples": [
+        "aid sdk status",
+        "aid sdk install 0.2.5",
+        "aid sdk pin 1.1",
+        "aid sdk unpin",
+        "aid sdk repair"
+      ]
+    },
+    {
+      "command": "clients",
+      "category": "API clients",
+      "summary": "Create, list, inspect, delete, or rotate OAuth clients",
+      "usage": "aid clients <list|create|get|delete|rotate-secret>",
+      "keywords": [
+        "oauth",
+        "client",
+        "secret",
+        "rotate",
+        "redirect",
+        "public"
+      ],
+      "examples": [
+        "aid clients list --json",
+        "aid clients create --name web --redirect http://localhost:3000/callback --public",
+        "aid clients rotate-secret cli_123"
+      ]
+    },
+    {
+      "command": "config",
+      "category": "Configuration",
+      "summary": "Show, validate, locate configuration, and manage named profiles",
+      "usage": "aid config <show|validate|path|profile>",
+      "keywords": [
+        "settings",
+        "env",
+        "profile",
+        "profiles",
+        "issuer",
+        "proxy",
+        "validate"
+      ],
+      "examples": [
+        "aid config show",
+        "aid config validate --json",
+        "aid config profile create staging --issuer https://staging.identity.example",
+        "aid config profile use staging"
+      ]
+    },
+    {
+      "command": "completions",
+      "category": "Configuration",
+      "summary": "Generate lightweight shell completion scripts",
+      "usage": "aid completions <bash|zsh|fish|powershell>",
+      "keywords": [
+        "shell",
+        "autocomplete",
+        "bash",
+        "zsh",
+        "fish",
+        "powershell"
+      ],
+      "examples": [
+        "aid completions bash > ~/.local/share/bash-completion/completions/aid",
+        "aid completions zsh > ~/.zfunc/_aid"
+      ]
+    },
+    {
+      "command": "doctor",
+      "category": "Diagnostics",
+      "summary": "Run read-only health checks, preview repairs, or apply safe fixes",
+      "usage": "aid doctor [--offline] [--json] [--fix] [--dry-run] [--report] [--check <cat>]",
+      "keywords": [
+        "health",
+        "check",
+        "diagnose",
+        "fix",
+        "repair",
+        "preview",
+        "report"
+      ],
+      "examples": [
+        "aid doctor --offline",
+        "aid doctor --fix --dry-run",
+        "aid doctor --report"
+      ]
+    },
+    {
+      "command": "network",
+      "category": "Diagnostics",
+      "summary": "Diagnose DNS, proxy routing, TCP, TLS, and API reachability",
+      "usage": "aid network diagnose [--host <url>] [--timeout <ms>] [--json]",
+      "keywords": [
+        "dns",
+        "tls",
+        "ssl",
+        "proxy",
+        "tcp",
+        "connectivity",
+        "ping"
+      ],
+      "examples": [
+        "aid network diagnose",
+        "aid network diagnose --timeout 3000 --json"
+      ]
+    },
+    {
+      "command": "upgrade",
+      "category": "Maintenance",
+      "summary": "Check, upgrade (stable/next channel), or roll back the CLI binary",
+      "usage": "aid upgrade [--check] [--channel stable|next] [--version <v>] [--rollback]",
+      "keywords": [
+        "update",
+        "channel",
+        "stable",
+        "next",
+        "rollback",
+        "version"
+      ],
+      "examples": [
+        "aid upgrade --check",
+        "aid upgrade --channel next --check",
+        "aid upgrade --rollback --yes"
+      ]
+    },
+    {
+      "command": "migrate",
+      "category": "Maintenance",
+      "summary": "Detect and migrate legacy ace-id-cli / ace-id-sdk installations",
+      "usage": "aid migrate [status|apply] [--dry-run] [--yes] [--json]",
+      "keywords": [
+        "legacy",
+        "ace-id-cli",
+        "ace-id-sdk",
+        "rename",
+        "upgrade"
+      ],
+      "examples": [
+        "aid migrate status",
+        "aid migrate apply --dry-run"
+      ]
+    },
+    {
+      "command": "cache",
+      "category": "Maintenance",
+      "summary": "Inspect or clean cached update metadata and temporary files",
+      "usage": "aid cache <status|clean [--update] [--all] [--dry-run]>",
+      "keywords": [
+        "clean",
+        "tmp",
+        "disk",
+        "reclaim"
+      ],
+      "examples": [
+        "aid cache status",
+        "aid cache clean --dry-run"
+      ]
+    },
+    {
+      "command": "search",
+      "category": "Maintenance",
+      "summary": "Search commands, keywords, and workflow examples",
+      "usage": "aid search <keyword> [--json]",
+      "keywords": [
+        "find",
+        "lookup",
+        "help",
+        "discover"
+      ],
+      "examples": [
+        "aid search proxy",
+        "aid search pin --json"
+      ]
+    },
+    {
+      "command": "examples",
+      "category": "Maintenance",
+      "summary": "Display categorized, copy-ready workflow examples",
+      "usage": "aid examples [topic] [--json]",
+      "keywords": [
+        "recipes",
+        "guide",
+        "howto",
+        "samples"
+      ],
+      "examples": [
+        "aid examples",
+        "aid examples sdk"
+      ]
+    },
+    {
+      "command": "menu",
+      "category": "Maintenance",
+      "summary": "Open the categorized command menu / interactive dashboard",
+      "usage": "aid menu",
+      "keywords": [
+        "dashboard",
+        "browse",
+        "discover",
+        "interactive"
+      ],
+      "examples": [
+        "aid menu"
+      ]
+    },
+    {
+      "command": "suggest",
+      "category": "Configuration",
+      "summary": "Print context-aware suggestions for commands, projects, and profiles",
+      "usage": "aid suggest [tokens...] [--json]",
+      "keywords": [
+        "complete",
+        "completion",
+        "hint",
+        "autocomplete"
+      ],
+      "examples": [
+        "aid suggest doc",
+        "aid suggest project switch"
+      ]
+    }
+  ]
+}

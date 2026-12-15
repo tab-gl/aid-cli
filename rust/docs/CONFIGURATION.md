@@ -57,7 +57,7 @@ JSON with a trailing newline.
   "scopes": ["openid", "profile", "email", "offline_access"],
   "project_type": "next",
   "framework": "Next.js",
-  "sdk": "ace-id-sdk",
+  "sdk": "ace-id",
   "sdk_path": "libs/library-release.aar",
   "sdk_version": "1.2.3",
   "app_name": "My App",
@@ -96,7 +96,7 @@ journal.
 
 | Project | SDK mode | What `setup` does |
 | --- | --- | --- |
-| Next.js, Vite, React | `build` | Skips the install when `ace-id-sdk` is already declared in `package.json`; otherwise runs `npm install` / `pnpm add` / `yarn add` / `bun add ace-id-sdk`. |
+| Next.js, Vite, React | `build` | Skips the install when `ace-id` is already declared in `package.json`; otherwise runs `npm install` / `pnpm add` / `yarn add` / `bun add ace-id`. |
 | Vanilla JavaScript | `manual` | Reports `not applicable`; the SDK is wired by hand. |
 | Android (Kotlin/Java) | `android` | Downloads `library-release.aar` from the pinned `tab-gl/aid-sdk` release `1.1`, checks the release digest and the SHA-256 of the bytes, and writes `libs/library-release.aar` (mode 0644). |
 

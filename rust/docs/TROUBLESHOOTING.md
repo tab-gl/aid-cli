@@ -126,7 +126,7 @@ The package manager install failed or the network was unavailable. Setup still
 completes. Install manually with the package manager your project uses:
 
 ```sh
-npm install ace-id-sdk      # or pnpm add / yarn add / bun add
+npm install ace-id      # or pnpm add / yarn add / bun add
 ```
 
 ## `.aid.json changed while sync was running. No local changes were written`

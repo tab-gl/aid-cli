@@ -3,9 +3,79 @@
 This changelog covers the Rust implementation in `rust/` only. The v1 Node.js
 changelog is at [`CHANGELOG-v1.md`](CHANGELOG-v1.md) and is frozen.
 
-## 2.1.0-rc.1 - 2026-12-15
+## 2.1.0 - 2026-12-15
 
-### Added
+Full stable release (`2.1.0`, promoting all `2.1.0-rc.1` baseline work directly
+to stable with P0 release-hardening, P1 workflow features, the `ace-id` SDK
+rename, UX/accessibility modernization, and a drop-in documentation bundle).
+
+### Added in 2.1.0
+
+- **Migration (`aid migrate`):** `status` (default) and `apply` (`--dry-run`,
+  `--yes`, `--json`) to detect legacy `ace-id-cli` binaries, legacy config
+  directories, `ace-id-sdk` references in `.aid.json` and `package.json`, and
+  leftover `.aid-backup-*.tmp` / `.aid-upgrade-*.tmp` files. Copies legacy
+  `tokens.json` atomically without symlinks and never overwrites an existing
+  session.
+- **Named configuration profiles (`aid config profile`):** `list`, `current`,
+  `show`, `create`, `use`, and `delete` (`--purge-tokens`) with isolated token
+  storage under `<config_dir>/profiles/<name>/tokens.json`. Precedence: explicit
+  environment variables > active profile (`--profile` > `AIDC_PROFILE` >
+  `profiles.json`) > defaults.
+- **Multi-project workspace registry (`aid project`):** `list`, `current`,
+  `switch` (`--print-path`, `--force`), `add`, `remove`, and `prune`
+  (`--dry-run`). Automatically registers linked projects from `aid setup` and
+  `aid link`, validates link health, and refuses switching to missing/corrupt
+  links without `--force`.
+- **Network diagnostics (`aid network diagnose`):** Read-only check covering
+  target URL, redacted proxy routing, DNS resolution, TCP connectivity,
+  TLS/OIDC discovery, and authenticated `/me` reachability (`--host`,
+  `--timeout`, `--json`).
+- **Update channels & rollback (`aid upgrade`):**
+  - `--channel stable|next` (alias `prerelease`) with SemVer 2.0 prerelease
+    ordering and draft exclusion.
+  - `--rollback [--yes] [--json]` to restore the newest `.aid-backup-*.tmp`
+    for standalone binaries, plus package-manager rollback guidance for npm,
+    Cargo, Homebrew, and Scoop.
+  - Honest `ProgressBar` reporting actual downloaded byte counts.
+- **SDK rename & version pinning (`aid sdk`):**
+  - Renamed the default JavaScript/TypeScript SDK package from `ace-id-sdk` to
+    `ace-id` (with `ace-id-sdk` flagged as legacy in `aid sdk status`,
+    `aid doctor`, and `aid migrate`).
+  - Added `aid sdk install [<version>]`, `aid sdk pin <version>`,
+    `aid sdk unpin`, and `update` alias for `upgrade`. `sdk upgrade` respects
+    `sdk_pin` unless `--force` is passed; unverified Android `.aar` versions are
+    rejected.
+- **`aid doctor` repair preview & copyable reports:**
+  - `--dry-run` (and `--fix --dry-run`) previews exact `planned_repairs`
+    without modifying files.
+  - Interactive TTY `--fix` prompts with the full repair plan unless `--yes` is
+    passed (non-TTY automation preserves direct application).
+  - `--report` emits a secret-safe Markdown diagnostic block for bug reports.
+  - Added `installation.legacy_cli` check and legacy `ace-id-sdk` / `sdk_pin`
+    diagnostics.
+- **Cache dry-run:** `aid cache clean --dry-run` previews files and bytes to
+  reclaim without deleting anything.
+- **Terminal UX, discovery & accessibility:**
+  - Global flags `--quiet`/`-q`, `--verbose` (`-v` remains `--version`),
+    `--no-interactive`, `--ascii`, `--screen-reader`, and `--profile <name>`.
+  - Structured, human-friendly errors with error codes, actionable suggestions,
+    diagnostic hints, troubleshooting links, and optional
+    `AIDC_ERROR_FORMAT=json` machine-readable stderr envelope.
+  - Command discovery: interactive TTY dashboard on bare `aid`, `aid menu`,
+    `aid search <keyword>`, `aid examples [topic]`, `aid suggest [words...]`,
+    and `"Did you mean?"` typo hints.
+  - Zero-dependency raw-mode searchable `select` widget and interactive
+    `aid setup` wizard navigation with `back` / `cancel` support and step
+    banners (non-interactive CI flow unchanged).
+  - Updated shell completions (`bash`, `zsh`, `fish`, `powershell`).
+- **Drop-in documentation bundle & rollback guide:** Added `docs/` (YAML
+  frontmatter Markdown + `meta.json`, `commands.json`, `search-index.json`) and
+  `rust/docs/ROLLBACK.md`.
+- **Expanded verification:** Added `json_contracts`, `recovery_and_migration`,
+  and `v2_1_features` integration test suites.
+
+### Added (from 2.1.0 baseline)
 
 - **`aid doctor`:** Modular, strictly read-only diagnostic command covering all
   9 categories (`environment`, `installation`, `auth`, `network`, `project`,

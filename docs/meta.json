@@ -1,0 +1,68 @@
+{
+  "title": "Ace ID CLI",
+  "version": "2.1.0",
+  "pages": [
+    "index",
+    "installation",
+    "getting-started",
+    "commands",
+    "profiles-and-projects",
+    "sdk",
+    "examples",
+    "migration",
+    "troubleshooting",
+    "rollback"
+  ],
+  "navigation": [
+    {
+      "slug": "index",
+      "title": "Ace ID CLI",
+      "file": "index.md"
+    },
+    {
+      "slug": "installation",
+      "title": "Installation",
+      "file": "installation.md"
+    },
+    {
+      "slug": "getting-started",
+      "title": "Getting Started",
+      "file": "getting-started.md"
+    },
+    {
+      "slug": "commands",
+      "title": "Command Reference",
+      "file": "commands.md"
+    },
+    {
+      "slug": "profiles-and-projects",
+      "title": "Profiles & Projects",
+      "file": "profiles-and-projects.md"
+    },
+    {
+      "slug": "sdk",
+      "title": "SDK Management",
+      "file": "sdk.md"
+    },
+    {
+      "slug": "examples",
+      "title": "Examples",
+      "file": "examples.md"
+    },
+    {
+      "slug": "migration",
+      "title": "Migration Guide",
+      "file": "migration.md"
+    },
+    {
+      "slug": "troubleshooting",
+      "title": "Troubleshooting",
+      "file": "troubleshooting.md"
+    },
+    {
+      "slug": "rollback",
+      "title": "Rollback & Recovery",
+      "file": "rollback.md"
+    }
+  ]
+}

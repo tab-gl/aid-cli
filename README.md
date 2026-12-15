@@ -6,6 +6,8 @@ The supported CLI is the Rust v2 implementation in [`rust/`](rust/README.md), di
 
 The Rust CLI release history is documented in [CHANGELOG.md](CHANGELOG.md). Previous Node.js v1 releases are documented separately in [CHANGELOG-v1.md](CHANGELOG-v1.md).
 
+A drop-in documentation bundle (frontmatter Markdown, `meta.json`, `commands.json`, and `search-index.json`) lives in [`docs/`](docs/README.md).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
