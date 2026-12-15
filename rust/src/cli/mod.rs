@@ -381,7 +381,10 @@ pub fn print_help() {
         ("--verbose", "Show extra diagnostic details"),
         ("--no-interactive", "Disable prompts and interactive menus"),
         ("--ascii", "Use ASCII-only status indicators and borders"),
-        ("--screen-reader", "Plain, unstyled, screen-reader-friendly output"),
+        (
+            "--screen-reader",
+            "Plain, unstyled, screen-reader-friendly output",
+        ),
         ("--profile <name>", "Run with a named configuration profile"),
     ]);
     println!();

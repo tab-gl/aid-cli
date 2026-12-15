@@ -53,7 +53,10 @@ fn named_profiles_isolate_tokens_and_respect_env_precedence() {
     assert!(show.status.success(), "stderr: {}", stderr_of(&show));
     let show_doc = parse_json(&show);
     assert_eq!(show_doc["profile"], "staging");
-    assert_eq!(show_doc["values"]["issuer"], "https://staging.identity.example");
+    assert_eq!(
+        show_doc["values"]["issuer"],
+        "https://staging.identity.example"
+    );
     assert_eq!(show_doc["values"]["callback_port"], 9090);
     assert_eq!(show_doc["paths"]["tokens_file"], staging_tokens);
 
@@ -64,7 +67,10 @@ fn named_profiles_isolate_tokens_and_respect_env_precedence() {
     );
     assert!(env_override.status.success());
     let ov_doc = parse_json(&env_override);
-    assert_eq!(ov_doc["values"]["issuer"], "https://override.identity.example");
+    assert_eq!(
+        ov_doc["values"]["issuer"],
+        "https://override.identity.example"
+    );
 
     // Global `--profile default` selects default token path for one invocation.
     let def_show = env.run(&["--profile", "default", "config", "show", "--json"], &[]);
@@ -72,9 +78,15 @@ fn named_profiles_isolate_tokens_and_respect_env_precedence() {
     assert_eq!(parse_json(&def_show)["profile"], "default");
 
     // Deleting built-in `default` fails; deleting `staging` succeeds and resets active to default.
-    assert!(!env.run(&["config", "profile", "delete", "default"], &[]).status.success());
+    assert!(!env
+        .run(&["config", "profile", "delete", "default"], &[])
+        .status
+        .success());
     assert!(env
-        .run(&["config", "profile", "delete", "staging", "--purge-tokens"], &[])
+        .run(
+            &["config", "profile", "delete", "staging", "--purge-tokens"],
+            &[]
+        )
         .status
         .success());
     let cur = env.run(&["config", "profile", "current"], &[]);
@@ -100,11 +112,17 @@ fn project_registry_tracks_switches_and_prunes_stale_entries() {
     .unwrap();
 
     assert!(env
-        .run(&["project", "add", app_a.to_str().unwrap(), "--name", "alpha"], &[])
+        .run(
+            &["project", "add", app_a.to_str().unwrap(), "--name", "alpha"],
+            &[]
+        )
         .status
         .success());
     assert!(env
-        .run(&["project", "add", app_b.to_str().unwrap(), "--name", "beta"], &[])
+        .run(
+            &["project", "add", app_b.to_str().unwrap(), "--name", "beta"],
+            &[]
+        )
         .status
         .success());
 
@@ -118,7 +136,10 @@ fn project_registry_tracks_switches_and_prunes_stale_entries() {
 
     // Delete app-b on disk; switching without --force fails, prune cleans it up.
     fs::remove_dir_all(&app_b).unwrap();
-    assert!(!env.run(&["project", "switch", "beta"], &[]).status.success());
+    assert!(!env
+        .run(&["project", "switch", "beta"], &[])
+        .status
+        .success());
     let dry = parse_json(&env.run(&["project", "prune", "--dry-run", "--json"], &[]));
     assert_eq!(dry["removed"].as_array().unwrap().len(), 1);
     let pruned = parse_json(&env.run(&["project", "prune", "--json"], &[]));
@@ -173,7 +194,10 @@ fn sdk_rename_to_ace_id_and_version_pinning() {
     android.write("settings.gradle.kts", "rootProject.name = \"demo\"");
     android.write("app/build.gradle.kts", "plugins {}");
     assert!(!android.run(&["sdk", "pin", "9.9"], &[]).status.success());
-    assert!(!android.run(&["sdk", "install", "9.9"], &[]).status.success());
+    assert!(!android
+        .run(&["sdk", "install", "9.9"], &[])
+        .status
+        .success());
 }
 
 #[test]
@@ -201,12 +225,18 @@ fn upgrade_channels_select_stable_vs_next_and_skip_drafts() {
     assert_eq!(stable["latest_version"], "9.8.0");
     assert_eq!(stable["update_available"], true);
 
-    let next = parse_json(&env.run(&["upgrade", "--channel", "next", "--check", "--json"], &extra));
+    let next = parse_json(&env.run(
+        &["upgrade", "--channel", "next", "--check", "--json"],
+        &extra,
+    ));
     assert_eq!(next["channel"], "next");
     assert_eq!(next["latest_version"], "9.9.0-rc.2");
     assert_eq!(next["update_available"], true);
 
-    assert!(!env.run(&["upgrade", "--channel", "nightly", "--check"], &extra).status.success());
+    assert!(!env
+        .run(&["upgrade", "--channel", "nightly", "--check"], &extra)
+        .status
+        .success());
 }
 
 #[test]
@@ -222,12 +252,18 @@ fn network_diagnose_redacts_proxy_credentials() {
         &["network", "diagnose", "--json"],
         &[
             ("AIDC_ISSUER", &server.base),
-            ("HTTPS_PROXY", "http://alice:super-secret-pass@proxy.example:8080"),
+            (
+                "HTTPS_PROXY",
+                "http://alice:super-secret-pass@proxy.example:8080",
+            ),
         ],
     );
     assert!(out.status.success(), "stderr: {}", stderr_of(&out));
     let combined = format!("{}\n{}", stdout_of(&out), stderr_of(&out));
-    assert!(!combined.contains("super-secret-pass"), "proxy password leaked!");
+    assert!(
+        !combined.contains("super-secret-pass"),
+        "proxy password leaked!"
+    );
     let doc = parse_json(&out);
     assert_eq!(doc["healthy"], true);
 }
@@ -262,7 +298,9 @@ fn discovery_accessibility_cache_dry_run_and_completions() {
     // Completions advertise new commands across all 4 shells.
     for shell in ["bash", "zsh", "fish", "powershell"] {
         let script = stdout_of(&env.run(&["completions", shell], &[]));
-        for cmd in ["migrate", "project", "network", "menu", "search", "examples"] {
+        for cmd in [
+            "migrate", "project", "network", "menu", "search", "examples",
+        ] {
             assert!(script.contains(cmd), "{shell} completion missing `{cmd}`");
         }
     }

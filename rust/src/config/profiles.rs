@@ -101,9 +101,7 @@ pub fn validate_name(name: &str) -> Result<()> {
         ));
     }
     let mut chars = trimmed.chars();
-    let first_ok = chars
-        .next()
-        .is_some_and(|ch| ch.is_ascii_alphanumeric());
+    let first_ok = chars.next().is_some_and(|ch| ch.is_ascii_alphanumeric());
     let rest_ok = chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'));
     if !first_ok || !rest_ok || trimmed.contains("..") {
         return Err(AidError::with_kind(

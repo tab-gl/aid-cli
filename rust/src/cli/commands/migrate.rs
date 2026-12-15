@@ -133,7 +133,11 @@ OPTIONS
 
     let tokens_after = config_dir.join("tokens.json").is_file();
     if as_json {
-        let commands: Vec<String> = plan.items.iter().filter_map(|i| i.command.clone()).collect();
+        let commands: Vec<String> = plan
+            .items
+            .iter()
+            .filter_map(|i| i.command.clone())
+            .collect();
         json_output(&json!({
             "schema_version": 1,
             "mode": if apply && !dry_run { "apply" } else { "status" },

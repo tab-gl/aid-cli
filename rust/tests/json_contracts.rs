@@ -44,7 +44,13 @@ fn read_only_commands_emit_schema_v1_json_and_zero_ansi() {
     let cases: &[(&[&str], &[&str])] = &[
         (
             &["doctor", "--offline", "--json"],
-            &["schema_version", "cli_version", "profile", "summary", "checks"],
+            &[
+                "schema_version",
+                "cli_version",
+                "profile",
+                "summary",
+                "checks",
+            ],
         ),
         (
             &["config", "show", "--json"],
@@ -56,7 +62,12 @@ fn read_only_commands_emit_schema_v1_json_and_zero_ansi() {
         ),
         (
             &["config", "path", "--json"],
-            &["schema_version", "config_dir", "tokens_file", "update_cache"],
+            &[
+                "schema_version",
+                "config_dir",
+                "tokens_file",
+                "update_cache",
+            ],
         ),
         (
             &["config", "profile", "list", "--json"],

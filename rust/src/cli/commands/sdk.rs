@@ -291,15 +291,12 @@ fn run_pin(argv: &[String]) -> Result<()> {
     if project.sdk_mode == SdkMode::Android && version != ANDROID_SDK_RELEASE {
         return Err(AidError::with_kind(
             crate::error::ErrorKind::SdkError,
-            format!(
-                "Android SDK can only be pinned to verified release `{ANDROID_SDK_RELEASE}`."
-            ),
+            format!("Android SDK can only be pinned to verified release `{ANDROID_SDK_RELEASE}`."),
         ));
     }
 
     let file = root.join(project_config::CONFIG_FILE);
-    let mut doc = project_config::read(&file, project_config::CONFIG_FILE)?
-        .unwrap_or_default();
+    let mut doc = project_config::read(&file, project_config::CONFIG_FILE)?.unwrap_or_default();
     if !doc.contains_key("sdk") && !project.sdk.is_empty() {
         doc.insert("sdk".to_string(), json!(project.sdk));
     }

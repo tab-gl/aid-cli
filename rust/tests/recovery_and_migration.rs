@@ -60,9 +60,10 @@ fn migrate_copies_legacy_tokens_without_overwriting_existing_and_updates_aid_jso
 
     // Existing package.json `ace-id-sdk` stays flagged with manual command.
     let cmds = applied_doc["commands"].as_array().expect("commands array");
-    assert!(cmds
-        .iter()
-        .any(|c| c.as_str().unwrap_or("").contains("npm uninstall ace-id-sdk")));
+    assert!(cmds.iter().any(|c| c
+        .as_str()
+        .unwrap_or("")
+        .contains("npm uninstall ace-id-sdk")));
 
     // Existing tokens.json is NEVER overwritten on a subsequent run.
     let newer_token = r#"{"access_token":"newer-tok","issuer":"https://example.test"}"#;

@@ -39,7 +39,9 @@ pub const CATALOG: &[CatalogEntry] = &[
         category: "Authentication",
         summary: "Sign in to Ace ID using browser OAuth 2.0 + PKCE",
         usage: "aid login",
-        keywords: &["auth", "signin", "sign-in", "oauth", "pkce", "token", "session"],
+        keywords: &[
+            "auth", "signin", "sign-in", "oauth", "pkce", "token", "session",
+        ],
         examples: &["aid login", "aid --profile staging login"],
     },
     CatalogEntry {
@@ -71,7 +73,14 @@ pub const CATALOG: &[CatalogEntry] = &[
         category: "Projects",
         summary: "Detect, configure, and link a project (wizard with --interactive)",
         usage: "aid setup [--interactive] [--name <n>] [--redirect <uri>] [--force] [--recover]",
-        keywords: &["init", "wizard", "configure", "bootstrap", "onboarding", "recover"],
+        keywords: &[
+            "init",
+            "wizard",
+            "configure",
+            "bootstrap",
+            "onboarding",
+            "recover",
+        ],
         examples: &[
             "aid setup --interactive",
             "aid setup --name my-app --redirect http://localhost:3000/callback",
@@ -126,7 +135,9 @@ pub const CATALOG: &[CatalogEntry] = &[
         category: "SDK management",
         summary: "Inspect, install, pin, unpin, upgrade, or repair the project SDK",
         usage: "aid sdk <status|install|pin|unpin|upgrade|repair>",
-        keywords: &["ace-id", "package", "pin", "unpin", "version", "android", "aar", "install"],
+        keywords: &[
+            "ace-id", "package", "pin", "unpin", "version", "android", "aar", "install",
+        ],
         examples: &[
             "aid sdk status",
             "aid sdk install 0.2.5",
@@ -152,7 +163,9 @@ pub const CATALOG: &[CatalogEntry] = &[
         category: "Configuration",
         summary: "Show, validate, locate configuration, and manage named profiles",
         usage: "aid config <show|validate|path|profile>",
-        keywords: &["settings", "env", "profile", "profiles", "issuer", "proxy", "validate"],
+        keywords: &[
+            "settings", "env", "profile", "profiles", "issuer", "proxy", "validate",
+        ],
         examples: &[
             "aid config show",
             "aid config validate --json",
@@ -176,7 +189,9 @@ pub const CATALOG: &[CatalogEntry] = &[
         category: "Diagnostics",
         summary: "Run read-only health checks, preview repairs, or apply safe fixes",
         usage: "aid doctor [--offline] [--json] [--fix] [--dry-run] [--report] [--check <cat>]",
-        keywords: &["health", "check", "diagnose", "fix", "repair", "preview", "report"],
+        keywords: &[
+            "health", "check", "diagnose", "fix", "repair", "preview", "report",
+        ],
         examples: &[
             "aid doctor --offline",
             "aid doctor --fix --dry-run",
@@ -360,7 +375,11 @@ fn print_status_strip() {
         .unwrap_or("unknown");
     let project_state = std::env::current_dir()
         .ok()
-        .and_then(|cwd| project_config::read(&cwd.join(CONFIG_FILE), CONFIG_FILE).ok().flatten())
+        .and_then(|cwd| {
+            project_config::read(&cwd.join(CONFIG_FILE), CONFIG_FILE)
+                .ok()
+                .flatten()
+        })
         .and_then(|doc| {
             doc.get("app_name")
                 .or_else(|| doc.get("app_id"))
@@ -511,10 +530,8 @@ pub fn run_examples(argv: &[String]) -> Result<()> {
     }
 
     for category in CATEGORIES {
-        let items: Vec<&&CatalogEntry> = filtered
-            .iter()
-            .filter(|e| e.category == category)
-            .collect();
+        let items: Vec<&&CatalogEntry> =
+            filtered.iter().filter(|e| e.category == category).collect();
         if items.is_empty() {
             continue;
         }
@@ -540,14 +557,17 @@ pub fn run_suggest(argv: &[String]) -> Result<()> {
                 return Ok(());
             }
             "--json" => as_json = true,
-            other => tokens.push(other.as_str()),
+            other => tokens.push(other),
         }
     }
 
     let (prefix, candidates) = compute_suggestions(&tokens);
     let filtered: Vec<String> = candidates
         .into_iter()
-        .filter(|c| c.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase()))
+        .filter(|c| {
+            c.to_ascii_lowercase()
+                .starts_with(&prefix.to_ascii_lowercase())
+        })
         .collect();
 
     if as_json {
@@ -566,10 +586,19 @@ pub fn run_suggest(argv: &[String]) -> Result<()> {
 fn compute_suggestions(tokens: &[&str]) -> (String, Vec<String>) {
     let strs = |slice: &[&str]| slice.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
     match tokens {
-        [] => (String::new(), all_command_names().into_iter().map(str::to_string).collect()),
+        [] => (
+            String::new(),
+            all_command_names()
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        ),
         [single] => (
             (*single).to_string(),
-            all_command_names().into_iter().map(str::to_string).collect(),
+            all_command_names()
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
         ),
         ["project", sub] => (
             (*sub).to_string(),
@@ -600,7 +629,9 @@ fn compute_suggestions(tokens: &[&str]) -> (String, Vec<String>) {
         }
         ["sdk", sub] => (
             (*sub).to_string(),
-            strs(&["status", "install", "pin", "unpin", "upgrade", "update", "repair"]),
+            strs(&[
+                "status", "install", "pin", "unpin", "upgrade", "update", "repair",
+            ]),
         ),
         ["sdk", "install" | "pin", prefix @ ..] => {
             let p = prefix.last().copied().unwrap_or("");

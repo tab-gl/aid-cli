@@ -300,7 +300,7 @@ fn run_validate(argv: &[String]) -> Result<()> {
     match paths::config_dir() {
         Err(err) => errors.push(json!({ "key": "config_dir", "message": err.message() })),
         Ok(dir) => {
-                    if let Err(err) = profiles::load_from(&dir) {
+            if let Err(err) = profiles::load_from(&dir) {
                 errors.push(json!({ "key": profiles::PROFILES_FILE, "message": err.message() }));
             }
         }
@@ -599,7 +599,10 @@ fn profile_create(argv: &[String]) -> Result<()> {
             "--json" => as_json = true,
             "--issuer" => {
                 let Some(val) = argv.get(i + 1) else {
-                    return Err(AidError::with_kind(ErrorKind::Usage, "--issuer requires a value."));
+                    return Err(AidError::with_kind(
+                        ErrorKind::Usage,
+                        "--issuer requires a value.",
+                    ));
                 };
                 settings.issuer = Some(crate::config::normalize_issuer(val)?);
                 i += 1;
@@ -622,14 +625,20 @@ fn profile_create(argv: &[String]) -> Result<()> {
             }
             "--port" => {
                 let Some(val) = argv.get(i + 1) else {
-                    return Err(AidError::with_kind(ErrorKind::Usage, "--port requires a value."));
+                    return Err(AidError::with_kind(
+                        ErrorKind::Usage,
+                        "--port requires a value.",
+                    ));
                 };
                 settings.callback_port = Some(crate::config::parse_port(Some(val.as_str()))?);
                 i += 1;
             }
             "--scopes" => {
                 let Some(val) = argv.get(i + 1) else {
-                    return Err(AidError::with_kind(ErrorKind::Usage, "--scopes requires a value."));
+                    return Err(AidError::with_kind(
+                        ErrorKind::Usage,
+                        "--scopes requires a value.",
+                    ));
                 };
                 settings.scopes = Some(val.trim().to_string());
                 i += 1;

@@ -230,11 +230,7 @@ fn run_diagnose(argv: &[String]) -> Result<()> {
                         title: "DNS resolution",
                         status: "pass",
                         latency_ms: Some(ms),
-                        message: format!(
-                            "Resolved {host} to {} ({}ms).",
-                            preview.join(", "),
-                            ms
-                        ),
+                        message: format!("Resolved {host} to {} ({}ms).", preview.join(", "), ms),
                         remediation: None,
                     }
                 }
@@ -393,7 +389,11 @@ fn run_diagnose(argv: &[String]) -> Result<()> {
                 Ok(resp) => NetCheck {
                     id: "network.api",
                     title: "API reachability",
-                    status: if resp.status == 401 { "warning" } else { "fail" },
+                    status: if resp.status == 401 {
+                        "warning"
+                    } else {
+                        "fail"
+                    },
                     latency_ms: Some(started.elapsed().as_millis() as u64),
                     message: format!("/me returned HTTP {}.", resp.status),
                     remediation: if resp.status == 401 {

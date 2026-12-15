@@ -117,7 +117,7 @@ pub fn run(argv: &[String]) -> Result<()> {
     }
 
     project_config::write(&config_path, &document)?;
-    crate::config::projects::register_best_effort(&cwd, &document);
+    crate::config::projects::register_best_effort(&root, &document);
 
     let app_name = app
         .get("name")

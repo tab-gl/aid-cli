@@ -399,7 +399,9 @@ fn run_rollback(
         ));
     }
     let Some(current_exe) = exe_path else {
-        return Err(AidError::new("Could not locate the running aid executable."));
+        return Err(AidError::new(
+            "Could not locate the running aid executable.",
+        ));
     };
     let Some(backup) = find_latest_backup(current_exe) else {
         return Err(AidError::with_kind(
@@ -530,7 +532,11 @@ pub fn replace_binary_with_rollback(
         }
         return Err(AidError::with_kind(
             ErrorKind::UpgradeError,
-            format!("Could not replace {}: {}", target_exe.display(), err.message()),
+            format!(
+                "Could not replace {}: {}",
+                target_exe.display(),
+                err.message()
+            ),
         ));
     }
     if keep_backup && backed_up {
