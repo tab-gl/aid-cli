@@ -165,3 +165,60 @@ Only **4** `unsafe` blocks exist in `rust/src/`:
   - **Cargo (crates.io):** Slashes and `@` are disallowed by Cargo; both `aid-cli` and `tab-gl-aid-cli` are currently unclaimed on crates.io (awaiting maintainer choice between `aid-cli` and `tab-gl-aid-cli`).
 - **Missing CI checks:** No `--locked` flag on release builds, no MSRV 1.75 job, no `cargo audit` / `cargo deny`, no `npm pack --dry-run` / tarball contents check, no Windows ARM64 target, no full integration test run on Windows/macOS (only `token::tests` runs on non-Linux native targets), and Node.js 20 action deprecation warnings (`checkout@v4`, `upload-artifact@v4`, `download-artifact@v4`, `setup-node@v4`, `action-gh-release@v2`).
 - **No `aid doctor` implementation:** Confirmed absent from `rust/src/`.
+
+## 8. v2.1.0-rc.1 Verification & Benchmark Results
+
+Measured on GitHub Actions run `49525880372` (commit `a3db471`, branch `arena/788e3254-aid-cli`, 2026-12-15) — **14 / 14 jobs passed**:
+`fmt` + `clippy -D warnings` + `cargo test --all-features --locked` + `cargo package --locked`, `cargo-audit` (0 advisories/yanks), MSRV check (Rust `1.88`), all 6 native platform build + test jobs (including Windows x64 full suite & Windows 11 ARM64 core suite), all 4 cross-compilation jobs (Linux armv7 + Android arm64/armv7/x64), and `verify-packaging` (`SHA256SUMS`, `node bin/aid.js --version`, `npm pack` verifying all 10 platform binaries).
+
+### Codebase & test delta (`v2.0.2` → `2.1.0-rc.1`)
+
+| Metric | `v2.0.2` | `2.1.0-rc.1` | Delta |
+| --- | ---: | ---: | ---: |
+| Rust source files (`rust/src/`) | 41 | 55 | +14 |
+| Rust source lines (incl. unit tests) | 9,658 | 15,713 | +6,055 |
+| Integration test files (`rust/tests/`) | 12 | 15 | +3 |
+| `#[test]` count (unit + integration) | 261 (156 + 105) | 303 (180 + 123) | +42 |
+| `unsafe` blocks (`rust/src/`) | 4 | 5 | +1 (`libc::kill` on Unix SDK timeout) |
+| Declared MSRV (`rust-version`) | `1.75` (untested) | `1.88` (CI-verified) | +13 minor |
+| `cargo-audit` findings | 3 advisories + yanked `serde` | 0 | Resolved |
+
+Note: `auth/token.rs` `flock` now uses `libc::flock` and `libc` constants instead of a hand-rolled `extern "C"` declaration. The 5 `unsafe` blocks are `main.rs:13` (`SIGPIPE`), `storage.rs:208` (`MoveFileExW`), `auth/token.rs:441` (`libc::flock`), `auth/token.rs:490` (`LockFileEx`), and `sdk/install.rs:217` (`libc::kill`).
+
+### Startup latency & peak RSS (`ubuntu-latest`, `x86_64-unknown-linux-gnu`)
+
+Apples-to-apples comparison on the same runner (`25` warm runs per command, `AIDC_NO_UPDATE_CHECK=1`, `NO_COLOR=1`, empty `XDG_CONFIG_HOME`):
+
+| Command | `v2.0.2` cold / med / min | `v2.0.2` RSS | `2.1.0-rc.1` cold / med / min | `2.1.0-rc.1` RSS |
+| --- | --- | ---: | --- | ---: |
+| `aid --version` | 1.17 / 0.64 / 0.62 ms | 3,200 KB | 0.97 / 0.67 / 0.65 ms | 3,236 KB |
+| `aid --help` | 0.84 / 0.79 / 0.76 ms | 3,336 KB | 0.92 / 0.83 / 0.81 ms | 3,252 KB |
+| `aid logout` | 1.60 / 1.19 / 1.10 ms | 3,420 KB | 11.91 / 1.19 / 1.12 ms | 3,492 KB |
+
+### Release binary sizes (`2.1.0-rc.1`, run `49525880372`)
+
+| Target | Asset | `v2.0.2` bytes | `2.1.0-rc.1` bytes | Delta |
+| --- | --- | ---: | ---: | ---: |
+| `x86_64-unknown-linux-gnu` | `aid-x86_64-unknown-linux-gnu` | 2,022,616 | 2,258,000 | +235,384 |
+| `aarch64-unknown-linux-gnu` | `aid-aarch64-unknown-linux-gnu` | 1,774,544 | 1,971,208 | +196,664 |
+| `armv7-unknown-linux-gnueabihf` | `aid-armv7-unknown-linux-gnueabihf` | 1,510,656 | 1,707,292 | +196,636 |
+| `x86_64-pc-windows-msvc` | `aid-x86_64-pc-windows-msvc.exe` | 1,713,664 | 1,927,168 | +213,504 |
+| `aarch64-pc-windows-msvc` | `aid-aarch64-pc-windows-msvc.exe` | — (new) | 1,674,240 | +1,674,240 |
+| `aarch64-apple-darwin` | `aid-aarch64-apple-darwin` | 1,536,656 | 1,686,976 | +150,320 |
+| `x86_64-apple-darwin` | `aid-x86_64-apple-darwin` | 1,743,600 | 1,961,744 | +218,144 |
+| `aarch64-linux-android` | `aid-aarch64-linux-android` | 1,730,840 | 1,912,208 | +181,368 |
+| `armv7-linux-androideabi` | `aid-armv7-linux-androideabi` | 1,140,828 | 1,288,468 | +147,640 |
+| `x86_64-linux-android` | `aid-x86_64-linux-android` | 2,005,600 | 2,244,888 | +239,288 |
+| **Original 9 binaries** | | **15,179,004** | **16,957,952** | **+1,778,948** |
+| **All 10 binaries** | | — | **18,632,192 (17.77 MiB)** | — |
+| `SHA256SUMS` | `SHA256SUMS` | 846 | 944 | +98 |
+| npm tarball (`@tab-gl/aid-cli`) | `tab-gl-aid-cli-2.1.0-rc.1.tgz` (14 files) | — | 10,395,949 (9.91 MiB) | — |
+
+### Remaining follow-up notes
+
+- **JS SDK package (`ace-id-sdk`):** Kept as `ace-id-sdk` for compatibility with existing CLI tests and contracts; as of 2026-12-15 `ace-id-sdk`, `@tab-gl/aid-sdk`, and `ace-id` return HTTP 404 on npm (while `tab-gl/aid-sdk` declares `ace-id` `0.2.5`). Android SDK repo URL is updated to `tab-gl/aid-sdk` (release `1.1`).
+- **Windows bugs caught & fixed by enabling native CI tests:**
+  1. `config::storage::replace_file` now retries `MoveFileExW` briefly on transient `ERROR_ACCESS_DENIED` (5) / `ERROR_SHARING_VIOLATION` (32), and `readers_never_observe_a_partial_document` uses a `Drop` stop-guard + bounded deadline so a writer panic or tight reader spin can no longer deadlock.
+  2. `config::paths::tests::xdg_config_home_is_respected` now asserts `APPDATA` resolution on Windows rather than calling `config_dir_from` with only `XDG_CONFIG_HOME`.
+  3. `http::classify` / body reads now check `std::io::ErrorKind::TimedOut` / `WouldBlock` and Windows `WSAETIMEDOUT` (`os error 10060`) in addition to message substrings.
+- **Release publishing:** No release tags have been pushed. Before tagging `v2.1.0-rc.1`, confirm repository secrets `NPM_TOKEN` and `CARGO_REGISTRY_TOKEN` are configured (unavailable to inspect via `gh secret list` HTTP 403) and mark PR #20 ready for review/merge.
