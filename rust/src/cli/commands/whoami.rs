@@ -9,7 +9,12 @@ use crate::error::{AidError, Result};
 use crate::terminal::{fields, json_output};
 
 pub fn run(args: &[String]) -> Result<()> {
-    let as_json = json_only(args, "Usage: aid whoami [--json]")?;
+    const USAGE: &str = "Usage: aid whoami [--json]";
+    if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let as_json = json_only(args, USAGE)?;
     let config = Config::from_env()?;
 
     let user = api_get_json(&config, "/me")?;

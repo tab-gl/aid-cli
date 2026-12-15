@@ -33,6 +33,19 @@ pub enum HttpError {
     BodyTooLarge(usize),
 }
 
+impl std::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HttpError::Timeout => write!(f, "request timed out"),
+            HttpError::Redirect(reason) => write!(f, "{reason}"),
+            HttpError::Transport(message) => write!(f, "{message}"),
+            HttpError::BodyTooLarge(limit) => {
+                write!(f, "response body exceeded the {limit}-byte limit")
+            }
+        }
+    }
+}
+
 pub const DEFAULT_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
 pub struct Request<'a> {

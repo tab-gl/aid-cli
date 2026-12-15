@@ -23,9 +23,30 @@ pub fn run(argv: &[String]) -> Result<()> {
         None => ("", &[][..]),
     };
 
+    let is_help = rest.len() == 1 && matches!(rest[0].as_str(), "--help" | "-h");
     match sub {
         "" | "help" | "--help" | "-h" => {
             print_help();
+            Ok(())
+        }
+        "list" if is_help => {
+            println!("{LIST_USAGE}");
+            Ok(())
+        }
+        "create" if is_help => {
+            println!("{CREATE_USAGE}");
+            Ok(())
+        }
+        "get" if is_help => {
+            println!("{GET_USAGE}");
+            Ok(())
+        }
+        "update" if is_help => {
+            println!("{UPDATE_USAGE}");
+            Ok(())
+        }
+        "delete" if is_help => {
+            println!("{DELETE_USAGE}");
             Ok(())
         }
         "list" => list(rest),

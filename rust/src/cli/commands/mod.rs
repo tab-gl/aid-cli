@@ -1,7 +1,10 @@
 //! Command implementations.
 
 pub mod apps;
+pub mod cache;
 pub mod clients;
+pub mod completions;
+pub mod config;
 pub mod link;
 pub mod list_options;
 pub mod login;
@@ -10,6 +13,7 @@ pub mod sdk;
 pub mod setup;
 pub mod sync;
 pub mod test_auth;
+pub mod upgrade;
 pub mod whoami;
 
 use serde_json::Value;

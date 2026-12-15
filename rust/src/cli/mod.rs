@@ -113,6 +113,10 @@ pub fn normalize(command: &str, args: &[String]) -> (&'static str, Vec<String>) 
         "test-auth" => ("test-auth", args.to_vec()),
         "doctor" => ("doctor", args.to_vec()),
         "sdk" => ("sdk", args.to_vec()),
+        "config" => ("config", args.to_vec()),
+        "cache" => ("cache", args.to_vec()),
+        "upgrade" => ("upgrade", args.to_vec()),
+        "completions" => ("completions", args.to_vec()),
         _ => ("", args.to_vec()),
     }
 }
@@ -146,6 +150,10 @@ fn run_command(argv: &[String]) -> Result<()> {
         "link" => commands::link::run(&args),
         "sync" => commands::sync::run(&args),
         "sdk" => commands::sdk::run(&args),
+        "config" => commands::config::run(&args),
+        "cache" => commands::cache::run(&args),
+        "upgrade" => commands::upgrade::run(&args),
+        "completions" => commands::completions::run(&args),
         "doctor" => crate::doctor::run(&args),
         "" => Err(AidError::new(format!("Unknown command: {command}"))),
         _ => Err(AidError::new(format!("Unknown command: {command}"))),
@@ -193,6 +201,16 @@ pub fn print_help() {
         (
             "sdk <status|install|upgrade|repair>",
             "Inspect or manage the project's Ace ID SDK",
+        ),
+        (
+            "config <show|validate|path>",
+            "Inspect, validate, or locate CLI configuration",
+        ),
+        ("cache <status|clean>", "Inspect or clean CLI cache files"),
+        ("upgrade [--check]", "Check for or install a newer CLI release"),
+        (
+            "completions <shell>",
+            "Generate shell completions (bash, zsh, fish, powershell)",
         ),
         ("clients", "Manage OAuth clients"),
         ("version", "Show CLI version"),
