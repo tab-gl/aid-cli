@@ -68,9 +68,12 @@ pub fn apply(ctx: &DoctorContext, repair_id: &str, check_id: &str) -> RepairResu
 }
 
 fn restrict_file(path: &Path, mode: u32, label: &str) -> Result<String, String> {
-    let meta = fs::symlink_metadata(path).map_err(|err| format!("Could not inspect {label}: {err}"))?;
+    let meta =
+        fs::symlink_metadata(path).map_err(|err| format!("Could not inspect {label}: {err}"))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(format!("Refusing to change permissions on non-regular {label}."));
+        return Err(format!(
+            "Refusing to change permissions on non-regular {label}."
+        ));
     }
     #[cfg(unix)]
     {
@@ -82,7 +85,9 @@ fn restrict_file(path: &Path, mode: u32, label: &str) -> Result<String, String> 
     #[cfg(not(unix))]
     {
         let _ = mode;
-        Err(format!("POSIX file mode repair for {label} is not applicable on this platform."))
+        Err(format!(
+            "POSIX file mode repair for {label} is not applicable on this platform."
+        ))
     }
 }
 
@@ -90,14 +95,19 @@ fn restrict_dir(dir: &Path, mode: u32) -> Result<String, String> {
     let meta = fs::symlink_metadata(dir)
         .map_err(|err| format!("Could not inspect configuration directory: {err}"))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err("Refusing to change permissions on a non-directory configuration path.".to_string());
+        return Err(
+            "Refusing to change permissions on a non-directory configuration path.".to_string(),
+        );
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(mode))
-            .map_err(|err| format!("Could not restrict configuration directory permissions: {err}"))?;
-        Ok(format!("Restricted configuration directory permissions to {mode:04o}."))
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).map_err(|err| {
+            format!("Could not restrict configuration directory permissions: {err}")
+        })?;
+        Ok(format!(
+            "Restricted configuration directory permissions to {mode:04o}."
+        ))
     }
     #[cfg(not(unix))]
     {

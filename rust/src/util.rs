@@ -131,9 +131,7 @@ pub fn sanitize_terminal_text(value: &str, preserve_newlines: bool) -> String {
         if ch == '\n' {
             out.push(if preserve_newlines { '\n' } else { ' ' });
         } else if ch == '\r' || ch == '\t' {
-            if !preserve_newlines {
-                out.push(' ');
-            } else if ch == '\t' {
+            if !preserve_newlines || ch == '\t' {
                 out.push(' ');
             }
         } else if code < 0x20 || code == 0x7f || (0x80..=0x9f).contains(&code) {

@@ -204,7 +204,7 @@ pub fn inspect_from(file: &Path) -> TokenInspection {
         Err(_) => return TokenInspection::InvalidJson,
     };
     match Tokens::from_json(&value) {
-        Ok(tokens) => TokenInspection::Valid(tokens),
+        Ok(tokens) => TokenInspection::Valid(Box::new(tokens)),
         Err(_) => TokenInspection::InvalidData,
     }
 }

@@ -68,7 +68,9 @@ fn check_browser(ctx: &DoctorContext) -> CheckResult {
             format!("BROWSER is set to `{browser}`, which was not found on PATH."),
         )
         .with_evidence("source", "BROWSER")
-        .with_remediation("Update or unset BROWSER, or open the authorize URL manually during `aid login`.");
+        .with_remediation(
+            "Update or unset BROWSER, or open the authorize URL manually during `aid login`.",
+        );
     }
 
     let candidates: &[&str] = if cfg!(target_os = "macos") {
@@ -203,10 +205,15 @@ pub fn check_installation(_ctx: &DoctorContext) -> Vec<CheckResult> {
             "installation.path",
             Category::Installation,
             "PATH discovery",
-            format!("Multiple `aid` executables found on PATH ({}).", on_path.len()),
+            format!(
+                "Multiple `aid` executables found on PATH ({}).",
+                on_path.len()
+            ),
         )
         .with_evidence("matches", joined)
-        .with_remediation("Remove older copies (such as legacy `ace-id-cli`) to avoid version shadowing.")
+        .with_remediation(
+            "Remove older copies (such as legacy `ace-id-cli`) to avoid version shadowing.",
+        )
     } else {
         CheckResult::pass(
             "installation.path",
@@ -237,7 +244,10 @@ pub fn check_configuration(ctx: &DoctorContext) -> Vec<CheckResult> {
                 .with_evidence("client_id", config.client_id.clone())
                 .with_evidence("callback_port", config.callback_port)
                 .with_evidence("scopes", config.scopes.clone())
-                .with_evidence("request_timeout_ms", config.request_timeout.as_millis() as u64)
+                .with_evidence(
+                    "request_timeout_ms",
+                    config.request_timeout.as_millis() as u64,
+                )
                 .with_evidence(
                     "callback_timeout_ms",
                     config.callback_timeout.as_millis() as u64,
@@ -318,7 +328,10 @@ fn check_overrides(ctx: &DoctorContext) -> CheckResult {
         .map(str::trim)
         .filter(|v| !v.is_empty())
     {
-        evidence.insert(SDK_INSTALL_TIMEOUT_ENV.to_string(), Value::String(raw.to_string()));
+        evidence.insert(
+            SDK_INSTALL_TIMEOUT_ENV.to_string(),
+            Value::String(raw.to_string()),
+        );
         if !raw.parse::<u64>().is_ok_and(|ms| ms > 0) {
             issues.push(format!(
                 "{SDK_INSTALL_TIMEOUT_ENV} must be a positive integer (milliseconds); default 300000ms will be used."
@@ -388,7 +401,9 @@ fn check_proxy(ctx: &DoctorContext) -> CheckResult {
             "HTTP proxy settings",
             format!("Invalid proxy URL in: {}.", invalid.join(", ")),
         )
-        .with_remediation("Set a valid proxy URL (e.g. http://proxy.example:8080) or unset the variable.")
+        .with_remediation(
+            "Set a valid proxy URL (e.g. http://proxy.example:8080) or unset the variable.",
+        )
     } else if evidence.is_empty() {
         CheckResult::pass(
             "configuration.proxy",
@@ -465,7 +480,10 @@ fn check_config_dir(dir: &std::path::Path) -> CheckResult {
             "filesystem.config_dir",
             Category::Filesystem,
             "Configuration directory",
-            format!("{} does not exist yet (will be created on sign-in).", dir.display()),
+            format!(
+                "{} does not exist yet (will be created on sign-in).",
+                dir.display()
+            ),
         )
         .with_evidence("path", dir.display().to_string())
         .with_evidence("exists", false),
@@ -571,7 +589,10 @@ fn check_temp_files(dir: &std::path::Path) -> CheckResult {
             "filesystem.temp_files",
             Category::Filesystem,
             "Temporary files",
-            format!("{} leftover *.tmp file(s) in configuration directory.", temps.len()),
+            format!(
+                "{} leftover *.tmp file(s) in configuration directory.",
+                temps.len()
+            ),
         )
         .with_evidence("count", temps.len())
         .with_evidence("files", temps.join(", "))

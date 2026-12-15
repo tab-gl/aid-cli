@@ -385,7 +385,8 @@ fn is_sensitive(name: &str) -> bool {
 /// Return a cached `ureq::Agent` keyed by the effective proxy URL so repeated
 /// requests reuse the TLS configuration and keep-alive connection pool.
 fn pooled_agent(url: &str) -> Result<ureq::Agent, HttpError> {
-    static POOL: OnceLock<Mutex<Vec<(Option<String>, ureq::Agent)>>> = OnceLock::new();
+    type AgentPool = Vec<(Option<String>, ureq::Agent)>;
+    static POOL: OnceLock<Mutex<AgentPool>> = OnceLock::new();
     let key = proxy_setting(url);
 
     let pool = POOL.get_or_init(|| Mutex::new(Vec::new()));

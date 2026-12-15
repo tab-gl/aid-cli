@@ -364,7 +364,9 @@ pub fn check_network(ctx: &DoctorContext) -> Vec<CheckResult> {
                 util::js_seconds(timeout.as_millis() as u64)
             ),
         )
-        .with_remediation("Check connectivity, firewall/proxy settings, or increase AIDC_REQUEST_TIMEOUT_MS."),
+        .with_remediation(
+            "Check connectivity, firewall/proxy settings, or increase AIDC_REQUEST_TIMEOUT_MS.",
+        ),
         Err(HttpError::Redirect(_)) => CheckResult::fail(
             "network.issuer_reachability",
             Category::Network,
@@ -455,7 +457,10 @@ fn probe_api_session(
                     "network.api_session",
                     Category::Network,
                     "API session check",
-                    format!("Session accepted by /me (HTTP {}, {latency_ms}ms).", response.status),
+                    format!(
+                        "Session accepted by /me (HTTP {}, {latency_ms}ms).",
+                        response.status
+                    ),
                 )
                 .with_evidence("status", response.status)
                 .with_evidence("latency_ms", latency_ms);

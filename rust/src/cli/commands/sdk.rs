@@ -258,7 +258,7 @@ fn run_upgrade(argv: &[String]) -> Result<()> {
 }
 
 fn run_repair(argv: &[String]) -> Result<()> {
-    for arg in argv {
+    if let Some(arg) = argv.first() {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!("Usage: aid sdk repair");

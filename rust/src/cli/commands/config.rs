@@ -203,7 +203,8 @@ fn run_validate(argv: &[String]) -> Result<()> {
     let mut warnings: Vec<Value> = Vec::new();
 
     // Validate each core variable independently so all problems are reported at once.
-    let checks: [(&str, fn(&str) -> bool, &str); 5] = [
+    type EnvValidator = (&'static str, fn(&str) -> bool, &'static str);
+    let checks: [EnvValidator; 5] = [
         (
             "AIDC_ISSUER",
             |v| Config::from_lookup(|k| (k == "AIDC_ISSUER").then(|| v.to_string())).is_ok(),

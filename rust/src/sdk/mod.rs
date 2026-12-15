@@ -56,7 +56,9 @@ pub fn inspect_status(root: &Path) -> Result<SdkStatus> {
             };
 
             match (&declared_version, &installed_version) {
-                (None, _) => issues.push(format!("{} is not listed in package.json.", detected.sdk)),
+                (None, _) => {
+                    issues.push(format!("{} is not listed in package.json.", detected.sdk))
+                }
                 (Some(_), None) => issues.push(format!(
                     "{} is listed in package.json, but not installed in node_modules.",
                     detected.sdk

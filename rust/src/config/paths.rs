@@ -185,13 +185,17 @@ mod tests {
 
     #[test]
     fn xdg_config_home_is_respected() {
+        if cfg!(windows) {
+            let dir = config_dir_from(|key| {
+                (key == "APPDATA").then(|| PathBuf::from(r"C:\Users\dev\AppData\Roaming"))
+            })
+            .expect("dir");
+            assert_eq!(dir, PathBuf::from(r"C:\Users\dev\AppData\Roaming\aidc"));
+            return;
+        }
         let dir =
             config_dir_from(|key| (key == "XDG_CONFIG_HOME").then(|| PathBuf::from("/tmp/xdg")))
                 .expect("dir");
-        if cfg!(windows) {
-            // Windows uses APPDATA; skip the POSIX assertion.
-            return;
-        }
         assert_eq!(dir, PathBuf::from("/tmp/xdg/aidc"));
     }
 

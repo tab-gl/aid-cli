@@ -94,7 +94,9 @@ fn check_project_config(ctx: &DoctorContext, project: Option<&Project>) -> Check
                 "Project configuration",
                 format!("{CONFIG_FILE} contains invalid JSON."),
             )
-            .with_remediation("Repair .aid.json manually or relink with `aid link <app_id> --force`.");
+            .with_remediation(
+                "Repair .aid.json manually or relink with `aid link <app_id> --force`.",
+            );
         }
     };
     let Some(doc) = value.as_object() else {
@@ -117,11 +119,7 @@ fn check_project_config(ctx: &DoctorContext, project: Option<&Project>) -> Check
         errors.push("Missing or invalid app_id.".to_string());
     }
     if let Some(client_id) = doc.get("client_id") {
-        if !client_id.is_null()
-            && !client_id
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty())
-        {
+        if !client_id.is_null() && !client_id.as_str().is_some_and(|s| !s.trim().is_empty()) {
             errors.push("Invalid client_id field.".to_string());
         }
     }
@@ -209,7 +207,9 @@ fn check_recovery_journal(path: &Path) -> CheckResult {
                     format!("{RECOVERY_FILE} is present (stage: {stage})."),
                 )
                 .with_evidence("stage", stage)
-                .with_remediation("Run `aid setup --recover` to inspect or clean up interrupted setup resources.")
+                .with_remediation(
+                    "Run `aid setup --recover` to inspect or clean up interrupted setup resources.",
+                )
             }
             Err(_) => CheckResult::fail(
                 "project.recovery",
@@ -281,7 +281,9 @@ fn check_js_sdk(root: &Path, project: &Project, doc: Option<&Value>) -> CheckRes
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
     if !manager_ok {
-        warnings.push(format!("Package manager `{manager}` was not found on PATH."));
+        warnings.push(format!(
+            "Package manager `{manager}` was not found on PATH."
+        ));
     }
     if declared.is_none() {
         warnings.push(format!("{} is not declared in package.json.", project.sdk));
@@ -363,7 +365,9 @@ fn check_android_sdk(root: &Path, project: &Project, doc: Option<&Value>) -> Che
             )
             .with_evidence("sdk", project.sdk.clone())
             .with_evidence("mode", "android")
-            .with_remediation("Set sdk_path inside the project directory and run `aid sdk repair`.");
+            .with_remediation(
+                "Set sdk_path inside the project directory and run `aid sdk repair`.",
+            );
         }
     };
 
@@ -406,7 +410,10 @@ fn check_android_sdk(root: &Path, project: &Project, doc: Option<&Value>) -> Che
             "sdk.status",
             Category::Sdk,
             "SDK status",
-            format!("Could not read Android SDK artifact at {rel}: {}", err.message()),
+            format!(
+                "Could not read Android SDK artifact at {rel}: {}",
+                err.message()
+            ),
         )
         .with_evidence("artifact_path", rel),
     }

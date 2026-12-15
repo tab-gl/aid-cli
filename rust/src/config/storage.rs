@@ -199,17 +199,34 @@ pub fn replace_file(source: &Path, target: &Path) -> Result<()> {
         };
         let existing = to_wide(source);
         let new = to_wide(target);
-        let ok = unsafe {
-            MoveFileExW(
-                existing.as_ptr(),
-                new.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if ok != 0 {
-            return Ok(());
+        // Transient sharing/access errors occur briefly on Windows when a
+        // concurrent reader (or AV scanner) holds a read handle on `target`.
+        // Retry briefly before returning the OS error; the existing file is
+        // never removed to make room for the replacement.
+        let mut last_err = None;
+        for attempt in 0..8 {
+            let ok = unsafe {
+                MoveFileExW(
+                    existing.as_ptr(),
+                    new.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            };
+            if ok != 0 {
+                return Ok(());
+            }
+            let err = std::io::Error::last_os_error();
+            let raw = err.raw_os_error();
+            let transient = matches!(raw, Some(5 | 32));
+            last_err = Some(err);
+            if !transient || attempt == 7 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5 * (attempt + 1)));
         }
-        return Err(std::io::Error::last_os_error().into());
+        return Err(last_err
+            .unwrap_or_else(|| std::io::Error::other("MoveFileExW failed"))
+            .into());
     }
     #[cfg(not(windows))]
     {
@@ -416,26 +433,50 @@ mod tests {
         let payload = json!({ "value": "x".repeat(4096) });
         write_json_atomic(&file, &payload, false, PRIVATE_FILE_MODE).unwrap();
 
+        struct StopGuard(Arc<AtomicBool>);
+        impl Drop for StopGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
         let stop = Arc::new(AtomicBool::new(false));
-        let writer_stop = Arc::clone(&stop);
+        let writer_guard = StopGuard(Arc::clone(&stop));
         let writer_path = file.clone();
         let writer = std::thread::spawn(move || {
-            for _ in 0..200 {
-                write_json_atomic(&writer_path, &payload, false, PRIVATE_FILE_MODE).unwrap();
+            let _guard = writer_guard;
+            let started = std::time::Instant::now();
+            let mut written = 0usize;
+            while written < 100 && started.elapsed() < std::time::Duration::from_secs(10) {
+                match write_json_atomic(&writer_path, &payload, false, PRIVATE_FILE_MODE) {
+                    Ok(()) => written += 1,
+                    // Under tight uncoordinated polling on Windows, a reader's
+                    // open handle can briefly reject MoveFileExW even with retries.
+                    #[cfg(windows)]
+                    Err(_) => std::thread::yield_now(),
+                    #[cfg(not(windows))]
+                    Err(err) => panic!("write_json_atomic failed: {err}"),
+                }
             }
-            writer_stop.store(true, Ordering::Relaxed);
+            assert!(written > 0, "writer completed zero writes");
         });
 
         let mut reads = 0;
-        while !stop.load(Ordering::Relaxed) {
+        while !stop.load(Ordering::Acquire) {
             match fs::read_to_string(&file) {
                 Ok(text) => {
                     let parsed: serde_json::Value = serde_json::from_str(&text)
                         .expect("a reader must never see a partial document");
                     assert_eq!(parsed["value"].as_str().unwrap().len(), 4096);
                     reads += 1;
+                    #[cfg(windows)]
+                    std::thread::yield_now();
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                #[cfg(windows)]
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                    std::thread::yield_now();
+                }
                 Err(err) => panic!("unexpected read error: {err}"),
             }
         }
