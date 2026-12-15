@@ -2,7 +2,7 @@
 
 mod support;
 
-use ace_id_cli::update::{fetch_latest, refresh_and_notice};
+use aid_cli::update::{fetch_latest, refresh_and_notice};
 use support::{MockServer, Route};
 
 #[test]

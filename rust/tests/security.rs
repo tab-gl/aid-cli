@@ -281,7 +281,7 @@ fn sessions_without_an_issuer_stay_compatible_with_v1() {
 
 #[test]
 fn redirects_are_refused_by_default_and_bounded_when_opted_in() {
-    use ace_id_cli::http::{HttpError, Request};
+    use aid_cli::http::{HttpError, Request};
     use std::time::Duration;
 
     let server = MockServer::start(vec![

@@ -5,7 +5,7 @@ mod support;
 
 use std::time::Duration;
 
-use ace_id_cli::http::{HttpError, Request};
+use aid_cli::http::{HttpError, Request};
 use support::{MockServer, Route};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -84,8 +84,8 @@ fn proxy_routing_credentials_and_failure_modes() {
     // 4. NO_PROXY bypasses the proxy for a listed host.
     std::env::set_var("HTTP_PROXY", format!("http://{authority}"));
     std::env::set_var("NO_PROXY", "upstream.invalid:80");
-    assert!(ace_id_cli::http::proxy_from_env(upstream).is_none());
-    assert!(ace_id_cli::http::proxy_from_env("http://upstream.invalid:81/x").is_some());
+    assert!(aid_cli::http::proxy_from_env(upstream).is_none());
+    assert!(aid_cli::http::proxy_from_env("http://upstream.invalid:81/x").is_some());
 
     clear_proxy_env();
 }

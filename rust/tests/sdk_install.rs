@@ -8,9 +8,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ace_id_cli::project::detect::Project;
-use ace_id_cli::project::SdkMode;
-use ace_id_cli::sdk::install::{install_js_sdk, STATUS_INSTALLED, STATUS_INSTALL_FAILED};
+use aid_cli::project::detect::Project;
+use aid_cli::project::SdkMode;
+use aid_cli::sdk::install::{install_js_sdk, STATUS_INSTALLED, STATUS_INSTALL_FAILED};
 
 fn fake_npm(script: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(

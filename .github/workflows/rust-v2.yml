@@ -1,43 +1,46 @@
 name: Rust v2 CI
 
-# Rust CLI CI. Source lives in rust/; npm/ holds the ace-id-cli wrapper that
-# bundles the release binaries. Runs on master and on PRs.
+# Verifies formatting, lints, tests, dependency audit, MSRV, packaging, and
+# builds all 10 platform binaries. Also callable from the RC and stable release
+# workflows so publication is strictly gated behind green builds and tests.
 
 on:
   push:
     branches: [master]
-    tags: ['v2*']
-    paths:
-      - "rust/**"
-      - "npm/**"
-      - "README.md"
-      - "LICENSE"
-      - ".github/workflows/rust-v2.yml"
   pull_request:
-    paths:
-      - "rust/**"
-      - "npm/**"
-      - "README.md"
-      - "LICENSE"
-      - ".github/workflows/rust-v2.yml"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      run_benchmarks:
+        description: "Run v2.0.2 vs HEAD startup and memory comparison"
+        required: false
+        type: boolean
+        default: false
+      expect_version:
+        description: "Optional version that Cargo.toml and package.json must match"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
-defaults:
-  run:
-    working-directory: rust
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   validate:
-    name: fmt + clippy + test + release build (linux x86_64)
+    name: fmt + clippy + test + package (linux x86_64)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         run: |
@@ -51,37 +54,126 @@ jobs:
           workspaces: rust
 
       - name: Check formatting
-        run: cargo fmt --check
+        run: python3 ../.github/scripts/run_annotated.py "cargo fmt" -- cargo fmt --check
 
       - name: Lint
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: python3 ../.github/scripts/run_annotated.py "cargo clippy" -- cargo clippy --all-targets --all-features -- -D warnings
 
       - name: Test
-        run: cargo test --all-features
+        run: python3 ../.github/scripts/run_annotated.py "cargo test" -- cargo test --all-features --locked
 
       - name: Build release binary
-        run: cargo build --release
+        run: python3 ../.github/scripts/run_annotated.py "cargo build --release" -- cargo build --release --locked
 
-      - name: Smoke test the binary
+      - name: Smoke test release binary
+        env:
+          AIDC_NO_UPDATE_CHECK: "1"
         run: |
+          set -euo pipefail
           ./target/release/aid --version
           ./target/release/aid --help > /dev/null
-          ./target/release/aid definitely-not-a-command || test $? -eq 1
+          ./target/release/aid definitely-not-a-command >/dev/null 2>&1 && exit 1 || test $? -eq 1
 
-      - name: Report binary size
-        run: ls -l target/release/aid
+      - name: Verify Cargo crate package
+        run: python3 ../.github/scripts/run_annotated.py "cargo package" -- cargo package --locked --allow-dirty
+
+      - name: Report binary size & benchmark vs v2.0.2
+        if: ${{ github.event_name != 'workflow_call' || inputs.run_benchmarks }}
+        run: |
+          python3 ../.github/scripts/run_annotated.py "Baseline & Benchmark" --notice-on-ok -- python3 - <<'PY'
+          import os, resource, statistics, subprocess, tempfile, time, urllib.request
+
+          head_bin = os.path.abspath("target/release/aid")
+          head_size = os.path.getsize(head_bin)
+          print(f"head_binary_bytes={head_size} ({head_size/1048576:.2f} MiB)")
+
+          def bench(binary, args, env, runs=25):
+              t0 = time.perf_counter()
+              r = subprocess.run([binary] + args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+              cold = (time.perf_counter() - t0) * 1000
+              samples = []
+              for _ in range(runs):
+                  t0 = time.perf_counter()
+                  subprocess.run([binary] + args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                  samples.append((time.perf_counter() - t0) * 1000)
+              rss = subprocess.run(
+                  ["/usr/bin/time", "-f", "%M", binary] + args,
+                  env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+              ).stderr.strip().splitlines()[-1] if os.path.exists("/usr/bin/time") else "n/a"
+              return r.returncode, cold, statistics.median(samples), min(samples), rss
+
+          with tempfile.TemporaryDirectory() as tmp:
+              cfg = os.path.join(tmp, "cfg")
+              os.makedirs(cfg)
+              env = {**os.environ, "AIDC_NO_UPDATE_CHECK": "1", "NO_COLOR": "1", "XDG_CONFIG_HOME": cfg, "HOME": tmp}
+              for label, args in [("version", ["--version"]), ("help", ["--help"]), ("logout", ["logout"])]:
+                  rc, cold, med, mn, rss = bench(head_bin, args, env)
+                  print(f"HEAD {label}: rc={rc} cold={cold:.2f}ms med={med:.2f}ms min={mn:.2f}ms rss_kb={rss}")
+              # Compare against v2.0.2 if downloadable.
+              base_bin = os.path.join(tmp, "aid-2.0.2")
+              try:
+                  url = "https://github.com/tab-gl/aid-cli/releases/download/v2.0.2/aid-x86_64-unknown-linux-gnu"
+                  urllib.request.urlretrieve(url, base_bin)
+                  os.chmod(base_bin, 0o755)
+                  base_size = os.path.getsize(base_bin)
+                  print(f"v2.0.2_binary_bytes={base_size} ({base_size/1048576:.2f} MiB) delta={head_size - base_size:+d}")
+                  for label, args in [("version", ["--version"]), ("help", ["--help"]), ("logout", ["logout"])]:
+                      rc, cold, med, mn, rss = bench(base_bin, args, env)
+                      print(f"v2.0.2 {label}: rc={rc} cold={cold:.2f}ms med={med:.2f}ms min={mn:.2f}ms rss_kb={rss}")
+              except Exception as exc:
+                  print(f"v2.0.2 comparison skipped: {exc}")
+          PY
 
       - name: Upload validation binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: validate-aid-x86_64-unknown-linux-gnu
           path: rust/target/release/aid
           if-no-files-found: error
 
+  security-audit:
+    name: dependency audit (cargo-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Audit Cargo.lock
+        run: python3 .github/scripts/run_annotated.py "cargo audit" -- cargo audit --file rust/Cargo.lock --deny yanked --deny warnings
+
+  msrv:
+    name: MSRV check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read rust-version
+        id: msrv
+        run: |
+          ver="$(grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2)"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "Checking MSRV Rust $ver"
+      - name: Install MSRV toolchain
+        run: |
+          rustup toolchain install "${{ steps.msrv.outputs.version }}" --profile minimal
+          rustup default "${{ steps.msrv.outputs.version }}"
+          rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: msrv-${{ steps.msrv.outputs.version }}
+      - name: Check with MSRV
+        run: python3 ../.github/scripts/run_annotated.py "MSRV ${{ steps.msrv.outputs.version }}" -- cargo check --all-targets --all-features --locked
+
   build:
     name: build + run ${{ matrix.target }}
-    # These targets build and run natively on their matching GitHub runners.
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: rust
     strategy:
       fail-fast: false
       matrix:
@@ -89,25 +181,35 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             artifact: aid
+            test_suite: full
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
             artifact: aid
+            test_suite: full
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             artifact: aid.exe
+            test_suite: full
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            artifact: aid.exe
+            test_suite: core
           - target: aarch64-apple-darwin
             os: macos-latest
             artifact: aid
+            test_suite: full
           - target: x86_64-apple-darwin
             os: macos-15-intel
             artifact: aid
+            test_suite: full
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustup target add ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -115,14 +217,28 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Run native token and lock tests
         shell: bash
-        run: cargo test --all-features token::tests
+        run: |
+          PY="$(command -v python3 >/dev/null 2>&1 && echo python3 || echo python)"
+          "$PY" ../.github/scripts/run_annotated.py "build ${{ matrix.target }}" -- cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Run the binary (native)
+      - name: Run native tests
         shell: bash
+        run: |
+          set -euo pipefail
+          PY="$(command -v python3 >/dev/null 2>&1 && echo python3 || echo python)"
+          if [ "${{ matrix.test_suite }}" = "full" ]; then
+            "$PY" ../.github/scripts/run_annotated.py "test ${{ matrix.target }}" -- cargo test --all-features --locked -- --test-threads=2
+          else
+            "$PY" ../.github/scripts/run_annotated.py "test ${{ matrix.target }} (token)" -- cargo test --all-features --locked token::tests
+            "$PY" ../.github/scripts/run_annotated.py "test ${{ matrix.target }} (storage)" -- cargo test --all-features --locked storage::tests
+            "$PY" ../.github/scripts/run_annotated.py "test ${{ matrix.target }} (cli_surface)" -- cargo test --all-features --locked --test cli_surface
+          fi
+
+      - name: Smoke test binary (native)
+        shell: bash
+        env:
+          AIDC_NO_UPDATE_CHECK: "1"
         run: |
           set -euo pipefail
           BIN="target/${{ matrix.target }}/release/${{ matrix.artifact }}"
@@ -134,7 +250,7 @@ jobs:
           "$BIN" logout
 
       - name: Upload binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: aid-${{ matrix.target }}
           path: rust/target/${{ matrix.target }}/release/${{ matrix.artifact }}
@@ -142,9 +258,10 @@ jobs:
 
   android:
     name: build Android ${{ matrix.target }}
-    # Android binaries are cross-compiled with the official Android NDK.
-    # They are ELF executables for Termux, not APKs.
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
     strategy:
       fail-fast: false
       matrix:
@@ -159,12 +276,12 @@ jobs:
             target_env: X86_64_LINUX_ANDROID
             linker: x86_64-linux-android24-clang
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: ''
+          packages: ""
 
       - name: Install Android NDK
         env:
@@ -193,15 +310,15 @@ jobs:
           key: android-${{ matrix.target }}
 
       - name: Build Android binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: python3 ../.github/scripts/run_annotated.py "build ${{ matrix.target }}" -- cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Inspect Android ELF binary
         run: |
-          file target/${{ matrix.target }}/release/aid
-          readelf -h target/${{ matrix.target }}/release/aid | grep -E 'Class:|Machine:'
+          file "target/${{ matrix.target }}/release/aid"
+          readelf -h "target/${{ matrix.target }}/release/aid" | grep -E 'Class:|Machine:'
 
       - name: Upload Android binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: aid-${{ matrix.target }}
           path: rust/target/${{ matrix.target }}/release/aid
@@ -210,8 +327,11 @@ jobs:
   linux-arm32:
     name: build linux armv7 (cross)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install cross toolchain
         run: |
@@ -230,110 +350,40 @@ jobs:
         env:
           CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
           CC_armv7_unknown_linux_gnueabihf: arm-linux-gnueabihf-gcc
-        run: cargo build --release --target armv7-unknown-linux-gnueabihf
+        run: python3 ../.github/scripts/run_annotated.py "build armv7-unknown-linux-gnueabihf" -- cargo build --release --locked --target armv7-unknown-linux-gnueabihf
+
+      - name: Inspect ELF binary
+        run: |
+          file target/armv7-unknown-linux-gnueabihf/release/aid
+          readelf -h target/armv7-unknown-linux-gnueabihf/release/aid | grep -E 'Class:|Machine:'
 
       - name: Upload binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: aid-armv7-unknown-linux-gnueabihf
           path: rust/target/armv7-unknown-linux-gnueabihf/release/aid
           if-no-files-found: error
 
-  release:
-    name: publish v2 release
-    if: startsWith(github.ref, 'refs/tags/v2')
-    needs: [validate, build, android, linux-arm32]
+  verify-packaging:
+    name: verify SHA256SUMS + npm tarball (10 targets)
+    needs: [validate, security-audit, msrv, build, android, linux-arm32]
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Download binaries
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          path: dist
-
-      - name: Stage binaries and checksums
-        run: |
-          set -euo pipefail
-          mkdir -p ../release
-          for dir in ../dist/aid-*; do
-            target="${dir#../dist/aid-}"
-            cp "$dir/aid" "../release/aid-$target" 2>/dev/null || cp "$dir/aid.exe" "../release/aid-$target.exe"
-          done
-          cd ../release
-          sha256sum * > SHA256SUMS
-          cat SHA256SUMS
-
-      - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            release/*
-          body: |
-            Rust v2 release of the Ace ID CLI.
-
-            Native binaries are published for Linux, Windows and macOS.
-            Android NDK binaries are published for Termux on ARM64, ARMv7 and x86_64.
-            All binaries are accompanied by SHA256SUMS.
-
-            Verify a download with `sha256sum -c SHA256SUMS --ignore-missing`.
-
-            The same binaries are bundled in the `ace-id-cli` npm package.
-
-  publish-npm:
-    name: publish ace-id-cli to npm (single package)
-    if: startsWith(github.ref, 'refs/tags/v2')
-    needs: [validate, build, android, linux-arm32]
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: .
-    steps:
-      - uses: actions/checkout@v4
-
+          node-version: 22
       - name: Download binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: aid-*
           path: dist
-
-      - name: Assemble bundled package
-        shell: bash
+      - name: Stage and verify release artifacts
         run: |
-          set -euo pipefail
-          pkg=npm/ace-id-cli
-          place() { # target os arch exe
-            mkdir -p "$pkg/$2/$3"
-            cp "dist/aid-$1/$4" "$pkg/$2/$3/$4"
-            chmod +x "$pkg/$2/$3/$4"
-          }
-          place x86_64-unknown-linux-gnu linux x64 aid
-          place aarch64-unknown-linux-gnu linux arm64 aid
-          place armv7-unknown-linux-gnueabihf linux arm32 aid
-          place x86_64-pc-windows-msvc win32 x64 aid.exe
-          place aarch64-apple-darwin darwin arm64 aid
-          place x86_64-apple-darwin darwin x64 aid
-          place aarch64-linux-android android arm64 aid
-          place armv7-linux-androideabi android arm32 aid
-          place x86_64-linux-android android x64 aid
-          chmod +x "$pkg/bin/aid.js"
-          crate_version="$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)"
-          pkg_version="$(node -p "require('./$pkg/package.json').version")"
-          tag_version="${GITHUB_REF_NAME#v}"
-          if [ "$tag_version" != "$crate_version" ] || [ "$tag_version" != "$pkg_version" ]; then
-            echo "Version mismatch: tag=$tag_version cargo=$crate_version npm=$pkg_version" >&2
-            exit 1
+          if [ -n "${{ inputs.expect_version }}" ]; then
+            python3 .github/scripts/run_annotated.py "Stage & verify" --notice-on-ok -- \
+              bash .github/scripts/stage_release.sh dist release npm/aid-cli --expect-version "${{ inputs.expect_version }}"
+          else
+            python3 .github/scripts/run_annotated.py "Stage & verify" --notice-on-ok -- \
+              bash .github/scripts/stage_release.sh dist release npm/aid-cli
           fi
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          registry-url: https://registry.npmjs.org/
-
-      - name: Publish
-        working-directory: npm/ace-id-cli
-        run: npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
