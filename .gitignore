@@ -20,3 +20,6 @@ tmp/
 # Rust v2 build artifacts
 rust/target/
 rust/Cargo.lock.bak
+
+__pycache__/
+*.pyc
