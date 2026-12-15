@@ -1,10 +1,11 @@
-//! Command-line surface: chaining, aliases, help and dispatch.
+//! Command-line surface: chaining, aliases, global flags, help and dispatch.
 
 pub mod args;
 pub mod commands;
 
-use crate::error::{AidError, Result};
-use crate::terminal::{self, command_list};
+use crate::config::profiles;
+use crate::error::{AidError, ErrorKind, Result};
+use crate::terminal::{self, command_list, UiOptions};
 
 /// Binary aliases accepted as the first token of a command chain.
 pub const ALIASES: [&str; 3] = ["aid", "ace-id", "aidc"];
@@ -14,21 +15,124 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+struct GlobalParse {
+    ui: UiOptions,
+    profile: Option<String>,
+    rest: Vec<String>,
+}
+
+fn extract_global_flags(argv: &[String]) -> Result<GlobalParse> {
+    let mut ui = UiOptions {
+        json: argv.iter().any(|a| a == "--json"),
+        ..UiOptions::default()
+    };
+    let mut profile: Option<String> = None;
+    let mut rest = Vec::with_capacity(argv.len());
+    let mut passthrough = false;
+    let mut i = 0;
+
+    while i < argv.len() {
+        let token = &argv[i];
+        if passthrough {
+            rest.push(token.clone());
+            i += 1;
+            continue;
+        }
+        match token.as_str() {
+            "--" => {
+                passthrough = true;
+                rest.push(token.clone());
+            }
+            "--quiet" | "-q" => ui.quiet = true,
+            "--verbose" => {
+                ui.verbose = true;
+                // Keep `--verbose` in `rest` when `doctor` appears so its parser stays happy.
+                if argv.iter().any(|a| a == "doctor") {
+                    rest.push(token.clone());
+                }
+            }
+            "--no-interactive" | "--non-interactive" => ui.no_interactive = true,
+            "--ascii" => ui.ascii = true,
+            "--screen-reader" => {
+                ui.screen_reader = true;
+                ui.ascii = true;
+            }
+            "--profile" => {
+                let Some(val) = argv.get(i + 1) else {
+                    return Err(AidError::with_kind(
+                        ErrorKind::Usage,
+                        "--profile requires a profile name.",
+                    ));
+                };
+                if val != profiles::DEFAULT_PROFILE_NAME {
+                    profiles::validate_name(val)?;
+                }
+                profile = Some(val.clone());
+                i += 1;
+            }
+            other if other.starts_with("--profile=") => {
+                let val = &other["--profile=".len()..];
+                if val.is_empty() {
+                    return Err(AidError::with_kind(
+                        ErrorKind::Usage,
+                        "--profile requires a profile name.",
+                    ));
+                }
+                if val != profiles::DEFAULT_PROFILE_NAME {
+                    profiles::validate_name(val)?;
+                }
+                profile = Some(val.to_string());
+            }
+            _ => rest.push(token.clone()),
+        }
+        i += 1;
+    }
+
+    Ok(GlobalParse { ui, profile, rest })
+}
+
+struct ProfileOverrideGuard;
+impl Drop for ProfileOverrideGuard {
+    fn drop(&mut self) {
+        profiles::set_override(None);
+    }
+}
+
 /// Run every command in `argv`, stopping at the first failure.
 ///
 /// Returns the process exit code: 0 on success, 1 on the first error.
 pub fn run(argv: &[String]) -> i32 {
-    let mut skip_update_notice = argv
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "--offline" | "--json" | "--help" | "-h"));
-    for chain in split_command_chain(argv) {
+    let parsed = match extract_global_flags(argv) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            terminal::configure_ui(UiOptions::default());
+            terminal::failure_detailed(&err);
+            return 1;
+        }
+    };
+    terminal::configure_ui(parsed.ui);
+    profiles::set_override(parsed.profile);
+    let _guard = ProfileOverrideGuard;
+
+    let clean_argv = &parsed.rest;
+    let mut skip_update_notice = parsed.ui.quiet
+        || clean_argv
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--offline" | "--json" | "--help" | "-h"));
+    for chain in split_command_chain(clean_argv) {
         if let Some(first) = chain.first() {
             if matches!(
                 first.as_str(),
                 "doctor"
+                    | "network"
+                    | "migrate"
                     | "completions"
                     | "upgrade"
                     | "cache"
+                    | "suggest"
+                    | "search"
+                    | "examples"
+                    | "menu"
                     | "help"
                     | "h"
                     | "--help"
@@ -42,13 +146,13 @@ pub fn run(argv: &[String]) -> i32 {
         }
         if let Err(err) = run_command(&chain) {
             if !err.is_silent() {
-                terminal::failure(err.message());
+                terminal::failure_detailed(&err);
             }
             return 1;
         }
     }
     if !skip_update_notice {
-        crate::update::maybe_notify(argv);
+        crate::update::maybe_notify(clean_argv);
     }
     0
 }
@@ -124,19 +228,25 @@ pub fn normalize(command: &str, args: &[String]) -> (&'static str, Vec<String>) 
         "sync" => ("sync", args.to_vec()),
         "test-auth" => ("test-auth", args.to_vec()),
         "doctor" => ("doctor", args.to_vec()),
+        "network" => ("network", args.to_vec()),
+        "project" | "projects" => ("project", args.to_vec()),
         "sdk" => ("sdk", args.to_vec()),
         "config" => ("config", args.to_vec()),
         "cache" => ("cache", args.to_vec()),
         "upgrade" => ("upgrade", args.to_vec()),
+        "migrate" => ("migrate", args.to_vec()),
         "completions" => ("completions", args.to_vec()),
+        "menu" => ("menu", args.to_vec()),
+        "search" => ("search", args.to_vec()),
+        "examples" => ("examples", args.to_vec()),
+        "suggest" => ("suggest", args.to_vec()),
         _ => ("", args.to_vec()),
     }
 }
 
 fn run_command(argv: &[String]) -> Result<()> {
     let Some(command) = argv.first() else {
-        print_help();
-        return Ok(());
+        return commands::discover::run_dashboard();
     };
 
     if matches!(command.as_str(), "help" | "h" | "--help" | "-h") {
@@ -161,14 +271,31 @@ fn run_command(argv: &[String]) -> Result<()> {
         "clients" => commands::clients::run(&args),
         "link" => commands::link::run(&args),
         "sync" => commands::sync::run(&args),
+        "project" => commands::project::run(&args),
         "sdk" => commands::sdk::run(&args),
         "config" => commands::config::run(&args),
         "cache" => commands::cache::run(&args),
         "upgrade" => commands::upgrade::run(&args),
+        "migrate" => commands::migrate::run(&args),
         "completions" => commands::completions::run(&args),
+        "network" => commands::network::run(&args),
+        "menu" => commands::discover::run_menu(&args),
+        "search" => commands::discover::run_search(&args),
+        "examples" => commands::discover::run_examples(&args),
+        "suggest" => commands::discover::run_suggest(&args),
         "doctor" => crate::doctor::run(&args),
-        "" => Err(AidError::new(format!("Unknown command: {command}"))),
-        _ => Err(AidError::new(format!("Unknown command: {command}"))),
+        _ => {
+            let mut err = AidError::with_kind(
+                ErrorKind::UnknownCommand,
+                format!("Unknown command: {command}"),
+            );
+            if let Some(hint) = commands::discover::closest_command(command) {
+                err = err
+                    .with_suggestion(format!("Did you mean `aid {hint}`?"))
+                    .with_hint(format!("aid {hint} --help"));
+            }
+            Err(err)
+        }
     }
 }
 
@@ -198,8 +325,16 @@ pub fn print_help() {
             "Verify the current session; supports JSON output",
         ),
         (
-            "doctor [--json] [--fix]",
+            "doctor [--json] [--fix] [--dry-run] [--report]",
             "Diagnose environment, auth, network, project, and SDK health",
+        ),
+        (
+            "network diagnose [--json]",
+            "Check DNS, proxy routing, TCP, TLS, and API reachability",
+        ),
+        (
+            "project <list|current|switch|add|remove|prune>",
+            "Manage and switch between registered local projects",
         ),
         ("apps", "Manage applications"),
         (
@@ -211,25 +346,43 @@ pub fn print_help() {
             "Preview or apply remote metadata changes for this folder",
         ),
         (
-            "sdk <status|install|upgrade|repair>",
-            "Inspect or manage the project's Ace ID SDK",
+            "sdk <status|install|pin|unpin|upgrade|repair>",
+            "Inspect, pin, or manage the project's Ace ID SDK",
         ),
         (
-            "config <show|validate|path>",
-            "Inspect, validate, or locate CLI configuration",
+            "config <show|validate|path|profile>",
+            "Inspect, validate, locate CLI config, and manage profiles",
         ),
         ("cache <status|clean>", "Inspect or clean CLI cache files"),
         (
-            "upgrade [--check]",
-            "Check for or install a newer CLI release",
+            "upgrade [--check] [--channel stable|next] [--rollback]",
+            "Check for, install, or roll back a CLI release",
+        ),
+        (
+            "migrate [status|apply]",
+            "Inspect and migrate legacy ace-id-cli / ace-id-sdk state",
         ),
         (
             "completions <shell>",
             "Generate shell completions (bash, zsh, fish, powershell)",
         ),
+        ("menu", "Open the categorized interactive command menu"),
+        ("search <keyword>", "Search commands and workflow examples"),
+        ("examples [topic]", "Show copy-ready workflow examples"),
+        ("suggest [words...]", "Context-aware command suggestions"),
         ("clients", "Manage OAuth clients"),
         ("version", "Show CLI version"),
         ("help", "Show this message"),
+    ]);
+    println!();
+    println!("  {}", terminal::dim("GLOBAL FLAGS"));
+    command_list(&[
+        ("-q, --quiet", "Suppress informational output"),
+        ("--verbose", "Show extra diagnostic details"),
+        ("--no-interactive", "Disable prompts and interactive menus"),
+        ("--ascii", "Use ASCII-only status indicators and borders"),
+        ("--screen-reader", "Plain, unstyled, screen-reader-friendly output"),
+        ("--profile <name>", "Run with a named configuration profile"),
     ]);
     println!();
     println!("  {}", terminal::dim("SHORT FLAGS"));

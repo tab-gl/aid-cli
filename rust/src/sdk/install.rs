@@ -255,6 +255,33 @@ pub fn package_install_command(manager: &str, package: &str) -> (String, Vec<Str
     }
 }
 
+/// Command used to install a specific exact version of `package`.
+pub fn package_install_version_command(
+    manager: &str,
+    package: &str,
+    version: &str,
+) -> (String, Vec<String>) {
+    let spec = format!("{package}@{version}");
+    match manager {
+        "pnpm" => (
+            "pnpm".to_string(),
+            vec!["add".to_string(), "--save-exact".to_string(), spec],
+        ),
+        "yarn" => (
+            "yarn".to_string(),
+            vec!["add".to_string(), "--exact".to_string(), spec],
+        ),
+        "bun" => (
+            "bun".to_string(),
+            vec!["add".to_string(), "--exact".to_string(), spec],
+        ),
+        _ => (
+            "npm".to_string(),
+            vec!["install".to_string(), "--save-exact".to_string(), spec],
+        ),
+    }
+}
+
 /// Command used to upgrade `package` with `manager`.
 pub fn package_upgrade_command(manager: &str, package: &str) -> (String, Vec<String>) {
     match manager {
@@ -541,10 +568,10 @@ mod tests {
         let dir = fixture("dep");
         std::fs::write(
             dir.join("package.json"),
-            r#"{"devDependencies":{"ace-id-sdk":"^1.0.0"}}"#,
+            r#"{"devDependencies":{"ace-id":"^1.0.0"}}"#,
         )
         .unwrap();
-        assert!(has_dependency(&dir, "ace-id-sdk"));
+        assert!(has_dependency(&dir, "ace-id"));
         assert!(!has_dependency(&dir, "other-sdk"));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -552,14 +579,14 @@ mod tests {
     #[test]
     fn package_install_commands_match_v1() {
         assert_eq!(
-            package_install_command("pnpm", "ace-id-sdk"),
+            package_install_command("pnpm", "ace-id"),
             (
                 "pnpm".to_string(),
-                vec!["add".to_string(), "ace-id-sdk".to_string()]
+                vec!["add".to_string(), "ace-id".to_string()]
             )
         );
         assert_eq!(
-            package_install_command("unknown", "ace-id-sdk").0,
+            package_install_command("unknown", "ace-id").0,
             "npm".to_string()
         );
     }
@@ -587,7 +614,7 @@ mod tests {
         let dir = fixture("declared");
         std::fs::write(
             dir.join("package.json"),
-            r#"{"dependencies":{"ace-id-sdk":"1.0.0"}}"#,
+            r#"{"dependencies":{"ace-id":"1.0.0"}}"#,
         )
         .unwrap();
         let config = Config::from_lookup(|_| None).unwrap();

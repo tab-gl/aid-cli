@@ -8,14 +8,14 @@ use crate::config::{project_config, Config};
 use crate::error::{AidError, Result};
 use crate::project::{detect::detect_project_in, installed_sdk_version, SdkMode};
 use crate::sdk::install::{
-    self, install_android_sdk, package_install_command, package_restore_command,
-    package_upgrade_command, run_package_command, ANDROID_SDK_ASSET, ANDROID_SDK_DIR,
-    ANDROID_SDK_RELEASE,
+    self, install_android_sdk, package_install_command, package_install_version_command,
+    package_restore_command, package_upgrade_command, run_package_command, ANDROID_SDK_ASSET,
+    ANDROID_SDK_DIR, ANDROID_SDK_RELEASE,
 };
 use crate::sdk::{self, SdkStatus};
-use crate::terminal::{bold, dim, info, success, warn};
+use crate::terminal::{bold, dim, info, json_output, success, warn};
 
-const USAGE: &str = "Usage: aid sdk <status|install|upgrade|repair> [options]";
+const USAGE: &str = "Usage: aid sdk <status|install|pin|unpin|upgrade|repair> [options]";
 
 pub fn run(argv: &[String]) -> Result<()> {
     let Some(first) = argv.first().map(String::as_str) else {
@@ -32,7 +32,9 @@ pub fn run(argv: &[String]) -> Result<()> {
     match first {
         "status" => run_status(rest),
         "install" => run_install(rest),
-        "upgrade" => run_upgrade(rest),
+        "pin" => run_pin(rest),
+        "unpin" => run_unpin(rest),
+        "upgrade" | "update" => run_upgrade(rest),
         "repair" => run_repair(rest),
         other => Err(AidError::new(format!(
             "Unknown sdk subcommand: {other}\n{USAGE}"
@@ -46,10 +48,12 @@ fn print_help() {
 {USAGE}
 
 SUBCOMMANDS
-  status [--json]          Inspect detected SDK, version compatibility, and checksums
-  install [--force]        Install the SDK for the current project
-  upgrade [--force]        Upgrade the project SDK to the latest compatible release
-  repair                   Restore a missing, mismatched, or corrupted SDK installation"
+  status [--json]                  Inspect detected SDK, version compatibility, pin, and checksums
+  install [<version>] [--force]    Install the project SDK (optionally at an exact version)
+  pin <version> [--json]           Pin the project SDK version in .aid.json
+  unpin [--json]                   Remove the pinned SDK version from .aid.json
+  upgrade [--force]                Upgrade the project SDK (respects sdk_pin unless --force)
+  repair                           Restore a missing, mismatched, or corrupted SDK installation"
     );
 }
 
@@ -103,6 +107,17 @@ fn print_status(status: &SdkStatus) {
     if let Some(installed) = &status.installed_version {
         println!("  {:<18} {installed}", dim("Installed:"));
     }
+    if let Some(pinned) = &status.pinned_version {
+        println!("  {:<18} {pinned}", dim("Pinned:"));
+    }
+    if status.legacy_sdk_detected {
+        println!(
+            "  {:<18} {} (renamed to {})",
+            dim("Legacy SDK:"),
+            crate::project::LEGACY_SDK_PACKAGE,
+            crate::project::SDK_PACKAGE
+        );
+    }
     if let Some(compatible) = status.compatible {
         let label = if compatible { "yes" } else { "no" };
         println!("  {:<18} {label}", dim("Compatible:"));
@@ -142,12 +157,33 @@ fn parse_force(argv: &[String], usage: &str) -> Result<Option<bool>> {
 }
 
 fn run_install(argv: &[String]) -> Result<()> {
-    let usage = "Usage: aid sdk install [--force]";
-    let Some(force) = parse_force(argv, usage)? else {
-        return Ok(());
-    };
+    let usage = "Usage: aid sdk install [<version>] [--force]";
+    let mut force = false;
+    let mut requested_version: Option<String> = None;
+    for arg in argv {
+        match arg.as_str() {
+            "--help" | "-h" => {
+                println!("{usage}");
+                return Ok(());
+            }
+            "--force" | "-f" => force = true,
+            other if other.starts_with('-') => {
+                return Err(AidError::new(format!("Unknown flag: {other}\n{usage}")));
+            }
+            other if requested_version.is_none() => {
+                requested_version = Some(sdk::validate_version(other)?);
+            }
+            other => {
+                return Err(AidError::new(format!(
+                    "Unexpected argument: {other}\n{usage}"
+                )));
+            }
+        }
+    }
     let root = current_root()?;
     let project = detect_project_in(&root)?;
+    let status_before = sdk::inspect_status(&root)?;
+    let desired_version = requested_version.or(status_before.pinned_version.clone());
 
     match project.sdk_mode {
         SdkMode::Manual => {
@@ -161,7 +197,12 @@ fn run_install(argv: &[String]) -> Result<()> {
             let manager = project.package_manager.as_deref().unwrap_or("npm");
             let declared = install::has_dependency(&root, &project.sdk);
             let installed = installed_sdk_version(&root, &project.sdk);
-            if declared && installed.is_some() && !force {
+            let matches_desired = match (&desired_version, &installed) {
+                (Some(want), Some(have)) => want == have,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            if declared && matches_desired && !force {
                 success(&format!(
                     "{} is already installed ({}).",
                     project.sdk,
@@ -169,15 +210,35 @@ fn run_install(argv: &[String]) -> Result<()> {
                 ));
                 return Ok(());
             }
-            let (exe, args) = package_install_command(manager, &project.sdk);
+            let (exe, args) = match &desired_version {
+                Some(ver) => package_install_version_command(manager, &project.sdk, ver),
+                None => package_install_command(manager, &project.sdk),
+            };
             info(&format!("Running `{} {}`...", exe, args.join(" ")));
             run_package_command(&root, &exe, &args)?;
-            let version = installed_sdk_version(&root, &project.sdk);
+            let version = installed_sdk_version(&root, &project.sdk).or(desired_version);
             sync_project_sdk_metadata(&root, None, version.as_deref())?;
-            success(&format!("Installed {}.", project.sdk));
+            success(&format!(
+                "Installed {}{}.",
+                project.sdk,
+                version
+                    .as_deref()
+                    .map(|v| format!("@{v}"))
+                    .unwrap_or_default()
+            ));
             Ok(())
         }
         SdkMode::Android => {
+            if let Some(ver) = &desired_version {
+                if ver != ANDROID_SDK_RELEASE {
+                    return Err(AidError::with_kind(
+                        crate::error::ErrorKind::SdkError,
+                        format!(
+                            "Android SDK version `{ver}` is not supported; only `{ANDROID_SDK_RELEASE}` has a verified SHA-256 checksum."
+                        ),
+                    ));
+                }
+            }
             let config = Config::from_env()?;
             let status = sdk::inspect_status(&root)?;
             if status.artifact_verified == Some(true) && !force {
@@ -199,6 +260,116 @@ fn run_install(argv: &[String]) -> Result<()> {
     }
 }
 
+fn run_pin(argv: &[String]) -> Result<()> {
+    let usage = "Usage: aid sdk pin <version> [--json]";
+    let mut raw_version: Option<String> = None;
+    let mut as_json = false;
+    for arg in argv {
+        match arg.as_str() {
+            "--help" | "-h" => {
+                println!("{usage}");
+                return Ok(());
+            }
+            "--json" => as_json = true,
+            other if other.starts_with('-') => {
+                return Err(AidError::new(format!("Unknown flag: {other}\n{usage}")));
+            }
+            other if raw_version.is_none() => raw_version = Some(other.to_string()),
+            other => {
+                return Err(AidError::new(format!(
+                    "Unexpected argument: {other}\n{usage}"
+                )));
+            }
+        }
+    }
+    let Some(raw) = raw_version else {
+        return Err(AidError::new(usage));
+    };
+    let version = sdk::validate_version(&raw)?;
+    let root = current_root()?;
+    let project = detect_project_in(&root)?;
+    if project.sdk_mode == SdkMode::Android && version != ANDROID_SDK_RELEASE {
+        return Err(AidError::with_kind(
+            crate::error::ErrorKind::SdkError,
+            format!(
+                "Android SDK can only be pinned to verified release `{ANDROID_SDK_RELEASE}`."
+            ),
+        ));
+    }
+
+    let file = root.join(project_config::CONFIG_FILE);
+    let mut doc = project_config::read(&file, project_config::CONFIG_FILE)?
+        .unwrap_or_default();
+    if !doc.contains_key("sdk") && !project.sdk.is_empty() {
+        doc.insert("sdk".to_string(), json!(project.sdk));
+    }
+    doc.insert("sdk_pin".to_string(), json!(version));
+    project_config::write(&file, &doc)?;
+
+    if as_json {
+        json_output(&json!({
+            "schema_version": 1,
+            "sdk": project.sdk,
+            "pinned_version": version,
+            "config_file": project_config::CONFIG_FILE,
+        }));
+    } else {
+        success(&format!(
+            "Pinned {} to {version} in {}.",
+            if project.sdk.is_empty() {
+                "SDK"
+            } else {
+                &project.sdk
+            },
+            project_config::CONFIG_FILE
+        ));
+    }
+    Ok(())
+}
+
+fn run_unpin(argv: &[String]) -> Result<()> {
+    let usage = "Usage: aid sdk unpin [--json]";
+    let mut as_json = false;
+    for arg in argv {
+        match arg.as_str() {
+            "--help" | "-h" => {
+                println!("{usage}");
+                return Ok(());
+            }
+            "--json" => as_json = true,
+            other => {
+                return Err(AidError::new(format!("Unknown flag: {other}\n{usage}")));
+            }
+        }
+    }
+    let root = current_root()?;
+    let file = root.join(project_config::CONFIG_FILE);
+    let mut previous = None;
+    if let Some(mut doc) = project_config::read(&file, project_config::CONFIG_FILE)? {
+        previous = doc
+            .remove("sdk_pin")
+            .and_then(|v| v.as_str().map(str::to_string));
+        if previous.is_some() {
+            project_config::write(&file, &doc)?;
+        }
+    }
+    if as_json {
+        json_output(&json!({
+            "schema_version": 1,
+            "pinned_version": null,
+            "previous_pin": previous,
+        }));
+    } else if let Some(prev) = previous {
+        success(&format!(
+            "Removed SDK version pin ({prev}) from {}.",
+            project_config::CONFIG_FILE
+        ));
+    } else {
+        info("No SDK version pin is currently configured.");
+    }
+    Ok(())
+}
+
 fn run_upgrade(argv: &[String]) -> Result<()> {
     let usage = "Usage: aid sdk upgrade [--force]";
     let Some(force) = parse_force(argv, usage)? else {
@@ -206,6 +377,18 @@ fn run_upgrade(argv: &[String]) -> Result<()> {
     };
     let root = current_root()?;
     let project = detect_project_in(&root)?;
+    let status_before = sdk::inspect_status(&root)?;
+    if let Some(pin) = &status_before.pinned_version {
+        if !force {
+            return Err(AidError::with_kind(
+                crate::error::ErrorKind::SdkError,
+                format!(
+                    "SDK is pinned to {pin} in {}. Run `aid sdk unpin` or pass --force to upgrade.",
+                    project_config::CONFIG_FILE
+                ),
+            ));
+        }
+    }
 
     match project.sdk_mode {
         SdkMode::Manual => {

@@ -1,40 +1,35 @@
-//! `aid completions` — generate shell completion scripts to stdout.
+//! `aid completions` — emit lightweight shell completion scripts.
 
 use crate::error::{AidError, Result};
 
 const USAGE: &str = "Usage: aid completions <bash|zsh|fish|powershell>";
 
 pub fn run(argv: &[String]) -> Result<()> {
-    if argv.len() == 1 && matches!(argv[0].as_str(), "--help" | "-h" | "help") {
-        println!(
-            "\
-{USAGE}
-
-SHELLS
-  bash         GNU Bash completion script
-  zsh          Zsh completion script (compdef)
-  fish         Fish shell completion script
-  powershell   PowerShell Register-ArgumentCompleter script"
-        );
+    let Some(shell) = argv.first().map(String::as_str) else {
+        return Err(AidError::new(USAGE));
+    };
+    if matches!(shell, "--help" | "-h" | "help") {
+        println!("{USAGE}");
         return Ok(());
     }
-
-    if argv.len() != 1 {
-        return Err(AidError::new(USAGE));
+    if argv.len() > 1 {
+        return Err(AidError::new(format!(
+            "Unexpected argument: {}\n{USAGE}",
+            argv[1]
+        )));
     }
 
-    let script = match argv[0].to_ascii_lowercase().as_str() {
-        "bash" => BASH,
-        "zsh" => ZSH,
-        "fish" => FISH,
-        "powershell" | "pwsh" => POWERSHELL,
+    match shell.to_ascii_lowercase().as_str() {
+        "bash" => print!("{BASH}"),
+        "zsh" => print!("{ZSH}"),
+        "fish" => print!("{FISH}"),
+        "powershell" | "pwsh" => print!("{POWERSHELL}"),
         other => {
             return Err(AidError::new(format!(
-                "Unsupported shell: {other}\n{USAGE}"
+                "Unsupported shell `{other}`. Expected bash, zsh, fish, or powershell."
             )));
         }
-    };
-    print!("{script}");
+    }
     Ok(())
 }
 
@@ -42,21 +37,25 @@ const BASH: &str = r#"_aid_completions() {
   local cur prev cmd sub
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  cmd="${COMP_WORDS[1]:-}"
-  sub="${COMP_WORDS[2]:-}"
+  cmd="${COMP_WORDS[1]}"
+  sub="${COMP_WORDS[2]}"
 
-  local commands="setup init login logout whoami test-auth doctor apps app clients link sync sdk config cache upgrade completions version help"
+  local globals="--quiet -q --verbose --no-interactive --ascii --screen-reader --profile --help -h --version -v"
+  local commands="setup init login logout whoami test-auth doctor network project apps app clients link sync sdk config cache upgrade migrate completions menu search examples suggest version help"
+
+  if [[ "${prev}" == "--profile" ]]; then
+    COMPREPLY=( $(compgen -W "$(aid suggest config profile use "${cur}" 2>/dev/null)" -- "${cur}") )
+    return 0
+  fi
+
   if [[ ${COMP_CWORD} -eq 1 ]]; then
-    COMPREPLY=( $(compgen -W "${commands} --help -h --version -v" -- "${cur}") )
+    COMPREPLY=( $(compgen -W "${commands} ${globals}" -- "${cur}") )
     return 0
   fi
 
   case "${cmd}" in
     setup|init)
-      COMPREPLY=( $(compgen -W "--interactive -i --wizard -w --name -n --redirect -r --scope -s --recover --force -f --help -h" -- "${cur}") )
-      ;;
-    login|logout)
-      COMPREPLY=( $(compgen -W "--help -h" -- "${cur}") )
+      COMPREPLY=( $(compgen -W "--interactive -i --name -n --redirect -r --scope -s --force -f --recover --help -h" -- "${cur}") )
       ;;
     whoami|test-auth)
       COMPREPLY=( $(compgen -W "--json --help -h" -- "${cur}") )
@@ -65,7 +64,23 @@ const BASH: &str = r#"_aid_completions() {
       if [[ "${prev}" == "--check" ]]; then
         COMPREPLY=( $(compgen -W "environment installation auth network project sdk filesystem configuration updates" -- "${cur}") )
       else
-        COMPREPLY=( $(compgen -W "--verbose -v --json --offline --fix --check --help -h" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "--verbose --json --fix --dry-run --yes -y --report --offline --check --help -h" -- "${cur}") )
+      fi
+      ;;
+    network)
+      if [[ ${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "diagnose help --help -h" -- "${cur}") )
+      else
+        COMPREPLY=( $(compgen -W "--host --timeout --json --help -h" -- "${cur}") )
+      fi
+      ;;
+    project)
+      if [[ ${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "list current switch add remove prune help --help -h" -- "${cur}") )
+      elif [[ "${sub}" == "switch" || "${sub}" == "remove" ]]; then
+        COMPREPLY=( $(compgen -W "$(aid suggest project "${sub}" "${cur}" 2>/dev/null) --print-path --force --json --help -h" -- "${cur}") )
+      else
+        COMPREPLY=( $(compgen -W "--name -n --dry-run --json --help -h" -- "${cur}") )
       fi
       ;;
     apps|app)
@@ -100,20 +115,22 @@ const BASH: &str = r#"_aid_completions() {
       ;;
     sdk)
       if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=( $(compgen -W "status install upgrade repair help --help -h" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "status install pin unpin upgrade update repair help --help -h" -- "${cur}") )
       else
         case "${sub}" in
-          status) COMPREPLY=( $(compgen -W "--json --help -h" -- "${cur}") ) ;;
-          install|upgrade) COMPREPLY=( $(compgen -W "--force -f --help -h" -- "${cur}") ) ;;
+          status|pin|unpin) COMPREPLY=( $(compgen -W "--json --help -h" -- "${cur}") ) ;;
+          install|upgrade|update) COMPREPLY=( $(compgen -W "--force -f --help -h" -- "${cur}") ) ;;
           repair) COMPREPLY=( $(compgen -W "--help -h" -- "${cur}") ) ;;
         esac
       fi
       ;;
     config)
       if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=( $(compgen -W "show validate path help --help -h" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "show validate path profile help --help -h" -- "${cur}") )
+      elif [[ "${sub}" == "profile" && ${COMP_CWORD} -eq 3 ]]; then
+        COMPREPLY=( $(compgen -W "list create use delete current show help --help -h" -- "${cur}") )
       else
-        COMPREPLY=( $(compgen -W "--json --help -h" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "--issuer --client-id --port --scopes --use --purge-tokens --json --help -h" -- "${cur}") )
       fi
       ;;
     cache)
@@ -122,15 +139,29 @@ const BASH: &str = r#"_aid_completions() {
       else
         case "${sub}" in
           status) COMPREPLY=( $(compgen -W "--json --help -h" -- "${cur}") ) ;;
-          clean) COMPREPLY=( $(compgen -W "--update --all --json --help -h" -- "${cur}") ) ;;
+          clean) COMPREPLY=( $(compgen -W "--update --all --dry-run --json --help -h" -- "${cur}") ) ;;
         esac
       fi
       ;;
+    migrate)
+      if [[ ${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "status apply --dry-run --yes -y --json --help -h" -- "${cur}") )
+      else
+        COMPREPLY=( $(compgen -W "--dry-run --yes -y --json --help -h" -- "${cur}") )
+      fi
+      ;;
     upgrade)
-      COMPREPLY=( $(compgen -W "--check --version --yes -y --offline --json --help -h" -- "${cur}") )
+      if [[ "${prev}" == "--channel" ]]; then
+        COMPREPLY=( $(compgen -W "stable next" -- "${cur}") )
+      else
+        COMPREPLY=( $(compgen -W "--check --channel --version --rollback --yes -y --offline --json --help -h" -- "${cur}") )
+      fi
       ;;
     completions)
       COMPREPLY=( $(compgen -W "bash zsh fish powershell --help -h" -- "${cur}") )
+      ;;
+    search|examples|suggest)
+      COMPREPLY=( $(compgen -W "--json --help -h" -- "${cur}") )
       ;;
   esac
 }
@@ -149,21 +180,34 @@ _aid() {
     'whoami:Show the signed-in account'
     'test-auth:Verify the current session against the API'
     'doctor:Diagnose environment, auth, network, project, and SDK health'
+    'network:Diagnose DNS, proxy, TLS, and API reachability'
+    'project:List, inspect, switch, or prune registered projects'
     'apps:Manage applications'
     'app:Alias for apps'
     'clients:Manage OAuth clients'
     'link:Link an existing application to this folder'
     'sync:Preview or apply remote metadata changes'
-    'sdk:Inspect or manage the project SDK'
-    'config:Show, validate, or locate CLI configuration'
+    'sdk:Inspect, install, pin, unpin, upgrade, or repair the project SDK'
+    'config:Show, validate, locate CLI config, and manage profiles'
     'cache:Inspect or clean CLI caches'
-    'upgrade:Check for or install a newer CLI release'
+    'upgrade:Check for, install, or roll back a CLI release'
+    'migrate:Inspect and migrate legacy ace-id-cli / ace-id-sdk state'
     'completions:Generate shell completion scripts'
+    'menu:Open the categorized command menu'
+    'search:Search commands and workflow examples'
+    'examples:Show copy-ready workflow examples'
+    'suggest:Print context-aware command suggestions'
     'version:Show CLI version'
     'help:Show help information'
   )
 
   _arguments -C \
+    '(-q --quiet)'{-q,--quiet}'[Suppress informational output]' \
+    '--verbose[Show detailed output]' \
+    '--no-interactive[Disable interactive prompts]' \
+    '--ascii[Use ASCII-only symbols]' \
+    '--screen-reader[Use screen-reader-friendly plain output]' \
+    '--profile[Use a named configuration profile]:profile:' \
     '(-h --help)'{-h,--help}'[Show help]' \
     '(-v --version)'{-v,--version}'[Show version]' \
     '1: :->cmd' \
@@ -177,20 +221,32 @@ _aid() {
       case "$words[1]" in
         doctor)
           _arguments \
-            '(-v --verbose)'{-v,--verbose}'[Include detailed evidence]' \
+            '--verbose[Include detailed evidence]' \
             '--json[Emit machine-readable JSON report]' \
             '--offline[Skip network-dependent checks]' \
             '--fix[Apply safe reversible repairs]' \
+            '--dry-run[Preview planned repairs without modifying files]' \
+            '(-y --yes)'{-y,--yes}'[Skip repair confirmation prompt]' \
+            '--report[Print secret-safe Markdown diagnostic report]' \
             '*--check[Limit checks to category]:category:(environment installation auth network project sdk filesystem configuration updates)'
           ;;
+        network)
+          _values 'network subcommand' 'diagnose[Run network diagnostics]'
+          ;;
+        project)
+          _values 'project subcommand' 'list' 'current' 'switch' 'add' 'remove' 'prune'
+          ;;
         sdk)
-          _values 'sdk subcommand' 'status[Inspect SDK]' 'install[Install SDK]' 'upgrade[Upgrade SDK]' 'repair[Repair SDK]'
+          _values 'sdk subcommand' 'status' 'install' 'pin' 'unpin' 'upgrade' 'update' 'repair'
           ;;
         config)
-          _values 'config subcommand' 'show[Show effective config]' 'validate[Validate config]' 'path[Show config paths]'
+          _values 'config subcommand' 'show' 'validate' 'path' 'profile'
           ;;
         cache)
-          _values 'cache subcommand' 'status[Show cache status]' 'clean[Clean cache files]'
+          _values 'cache subcommand' 'status' 'clean'
+          ;;
+        migrate)
+          _values 'migrate subcommand' 'status' 'apply'
           ;;
         apps|app)
           _values 'apps subcommand' 'list' 'create' 'get' 'update' 'delete'
@@ -204,7 +260,9 @@ _aid() {
         upgrade)
           _arguments \
             '--check[Only check for updates]' \
+            '--channel[Update channel]:channel:(stable next)' \
             '--version[Target specific version]:version:' \
+            '--rollback[Restore newest standalone backup binary]' \
             '(-y --yes)'{-y,--yes}'[Skip confirmation prompts]' \
             '--offline[Do not make network requests]' \
             '--json[Emit JSON output]'
@@ -222,6 +280,13 @@ compdef _aid aid ace-id aidc
 
 const FISH: &str = r#"for bin in aid ace-id aidc
   complete -c $bin -f
+  complete -c $bin -l quiet -s q -d 'Suppress informational output'
+  complete -c $bin -l verbose -d 'Show detailed output'
+  complete -c $bin -l no-interactive -d 'Disable interactive prompts'
+  complete -c $bin -l ascii -d 'Use ASCII-only symbols'
+  complete -c $bin -l screen-reader -d 'Use screen-reader-friendly output'
+  complete -c $bin -l profile -r -d 'Named configuration profile'
+
   complete -c $bin -n __fish_use_subcommand -a setup -d 'Set up a project'
   complete -c $bin -n __fish_use_subcommand -a init -d 'Alias for setup'
   complete -c $bin -n __fish_use_subcommand -a login -d 'Sign in via Ace ID'
@@ -229,38 +294,51 @@ const FISH: &str = r#"for bin in aid ace-id aidc
   complete -c $bin -n __fish_use_subcommand -a whoami -d 'Show signed-in account'
   complete -c $bin -n __fish_use_subcommand -a test-auth -d 'Verify current session'
   complete -c $bin -n __fish_use_subcommand -a doctor -d 'Diagnose CLI and project health'
+  complete -c $bin -n __fish_use_subcommand -a network -d 'Diagnose DNS, proxy, and TLS'
+  complete -c $bin -n __fish_use_subcommand -a project -d 'Manage registered projects'
   complete -c $bin -n __fish_use_subcommand -a apps -d 'Manage applications'
   complete -c $bin -n __fish_use_subcommand -a app -d 'Alias for apps'
   complete -c $bin -n __fish_use_subcommand -a clients -d 'Manage OAuth clients'
   complete -c $bin -n __fish_use_subcommand -a link -d 'Link an application'
   complete -c $bin -n __fish_use_subcommand -a sync -d 'Sync .aid.json metadata'
   complete -c $bin -n __fish_use_subcommand -a sdk -d 'Inspect or manage the project SDK'
-  complete -c $bin -n __fish_use_subcommand -a config -d 'Show or validate CLI configuration'
+  complete -c $bin -n __fish_use_subcommand -a config -d 'Manage CLI configuration and profiles'
   complete -c $bin -n __fish_use_subcommand -a cache -d 'Inspect or clean CLI cache'
-  complete -c $bin -n __fish_use_subcommand -a upgrade -d 'Upgrade the CLI'
+  complete -c $bin -n __fish_use_subcommand -a upgrade -d 'Upgrade or roll back the CLI'
+  complete -c $bin -n __fish_use_subcommand -a migrate -d 'Migrate legacy ace-id-cli state'
   complete -c $bin -n __fish_use_subcommand -a completions -d 'Generate shell completions'
+  complete -c $bin -n __fish_use_subcommand -a menu -d 'Open interactive command menu'
+  complete -c $bin -n __fish_use_subcommand -a search -d 'Search commands and examples'
+  complete -c $bin -n __fish_use_subcommand -a examples -d 'Show workflow examples'
+  complete -c $bin -n __fish_use_subcommand -a suggest -d 'Context-aware suggestions'
   complete -c $bin -n __fish_use_subcommand -a version -d 'Show CLI version'
   complete -c $bin -n __fish_use_subcommand -a help -d 'Show help'
 
-  complete -c $bin -n '__fish_seen_subcommand_from doctor' -l verbose -s v -d 'Verbose output'
+  complete -c $bin -n '__fish_seen_subcommand_from doctor' -l verbose -d 'Verbose output'
   complete -c $bin -n '__fish_seen_subcommand_from doctor' -l json -d 'JSON output'
   complete -c $bin -n '__fish_seen_subcommand_from doctor' -l offline -d 'Offline mode'
   complete -c $bin -n '__fish_seen_subcommand_from doctor' -l fix -d 'Apply safe repairs'
+  complete -c $bin -n '__fish_seen_subcommand_from doctor' -l dry-run -d 'Preview repairs'
+  complete -c $bin -n '__fish_seen_subcommand_from doctor' -l yes -s y -d 'Skip confirmation'
+  complete -c $bin -n '__fish_seen_subcommand_from doctor' -l report -d 'Markdown report'
   complete -c $bin -n '__fish_seen_subcommand_from doctor' -l check -xa 'environment installation auth network project sdk filesystem configuration updates'
 
+  complete -c $bin -n '__fish_seen_subcommand_from network' -a 'diagnose'
+  complete -c $bin -n '__fish_seen_subcommand_from project' -a 'list current switch add remove prune'
   complete -c $bin -n '__fish_seen_subcommand_from apps app' -a 'list create get update delete'
   complete -c $bin -n '__fish_seen_subcommand_from clients' -a 'list create get delete rotate-secret'
-  complete -c $bin -n '__fish_seen_subcommand_from sdk' -a 'status install upgrade repair'
-  complete -c $bin -n '__fish_seen_subcommand_from config' -a 'show validate path'
+  complete -c $bin -n '__fish_seen_subcommand_from sdk' -a 'status install pin unpin upgrade update repair'
+  complete -c $bin -n '__fish_seen_subcommand_from config' -a 'show validate path profile'
   complete -c $bin -n '__fish_seen_subcommand_from cache' -a 'status clean'
+  complete -c $bin -n '__fish_seen_subcommand_from migrate' -a 'status apply'
   complete -c $bin -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish powershell'
   complete -c $bin -n '__fish_seen_subcommand_from upgrade' -l check -d 'Check only'
+  complete -c $bin -n '__fish_seen_subcommand_from upgrade' -l channel -xa 'stable next' -d 'Update channel'
   complete -c $bin -n '__fish_seen_subcommand_from upgrade' -l version -d 'Target version'
+  complete -c $bin -n '__fish_seen_subcommand_from upgrade' -l rollback -d 'Restore previous backup'
   complete -c $bin -n '__fish_seen_subcommand_from upgrade' -l yes -s y -d 'Skip confirmation'
   complete -c $bin -n '__fish_seen_subcommand_from upgrade' -l offline -d 'Offline mode'
   complete -c $bin -n '__fish_seen_subcommand_from upgrade' -l json -d 'JSON output'
-  complete -c $bin -n '__fish_seen_subcommand_from sync' -l dry-run -d 'Preview changes'
-  complete -c $bin -n '__fish_seen_subcommand_from sync' -l json -d 'JSON output'
 end
 "#;
 
@@ -268,20 +346,24 @@ const POWERSHELL: &str = r#"$scriptBlock = {
   param($wordToComplete, $commandAst, $cursorPosition)
   $tokens = $commandAst.CommandElements | ForEach-Object { $_.Extent.Text }
   $top = @(
-    'setup','init','login','logout','whoami','test-auth','doctor',
-    'apps','app','clients','link','sync','sdk','config','cache',
-    'upgrade','completions','version','help'
+    'setup','init','login','logout','whoami','test-auth','doctor','network',
+    'project','apps','app','clients','link','sync','sdk','config','cache',
+    'upgrade','migrate','completions','menu','search','examples','suggest',
+    'version','help'
   )
   $subs = @{
+    'network'     = @('diagnose')
+    'project'     = @('list','current','switch','add','remove','prune')
     'apps'        = @('list','create','get','update','delete')
     'app'         = @('list','create','get','update','delete')
     'clients'     = @('list','create','get','delete','rotate-secret')
-    'sdk'         = @('status','install','upgrade','repair')
-    'config'      = @('show','validate','path')
+    'sdk'         = @('status','install','pin','unpin','upgrade','update','repair')
+    'config'      = @('show','validate','path','profile')
     'cache'       = @('status','clean')
+    'migrate'     = @('status','apply')
     'completions' = @('bash','zsh','fish','powershell')
-    'doctor'      = @('--verbose','--json','--offline','--fix','--check')
-    'upgrade'     = @('--check','--version','--yes','--offline','--json')
+    'doctor'      = @('--verbose','--json','--offline','--fix','--dry-run','--yes','--report','--check')
+    'upgrade'     = @('--check','--channel','--version','--rollback','--yes','--offline','--json')
     'sync'        = @('--dry-run','--json')
   }
 

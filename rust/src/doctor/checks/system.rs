@@ -225,6 +225,25 @@ pub fn check_installation(_ctx: &DoctorContext) -> Vec<CheckResult> {
     };
     results.push(path_check);
 
+    let legacy_bins = util::find_commands("ace-id-cli");
+    if !legacy_bins.is_empty() {
+        let joined = legacy_bins
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        results.push(
+            CheckResult::warning(
+                "installation.legacy_cli",
+                Category::Installation,
+                "Legacy CLI package",
+                format!("Found legacy `ace-id-cli` binary on PATH ({joined})."),
+            )
+            .with_evidence("matches", joined)
+            .with_remediation("Run `aid migrate` and uninstall the legacy `ace-id-cli` package."),
+        );
+    }
+
     results
 }
 

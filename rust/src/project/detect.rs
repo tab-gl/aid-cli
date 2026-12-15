@@ -11,7 +11,8 @@ use serde_json::Value;
 use crate::config::storage;
 use crate::error::{AidError, Result};
 
-pub const SDK_PACKAGE: &str = "ace-id-sdk";
+pub const SDK_PACKAGE: &str = "ace-id";
+pub const LEGACY_SDK_PACKAGE: &str = "ace-id-sdk";
 pub const ANDROID_SDK_PACKAGE: &str = "ace-id-sdk-android";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -505,7 +506,7 @@ mod tests {
     fn installed_version_reads_node_modules() {
         let dir = fixture("installed");
         write(
-            &dir.join("node_modules/ace-id-sdk/package.json"),
+            &dir.join("node_modules/ace-id/package.json"),
             r#"{"version":"1.2.3"}"#,
         );
         assert_eq!(

@@ -10,7 +10,7 @@ use std::path::Path;
 
 use crate::config::project_config::CONFIG_FILE;
 use crate::config::storage::{PRIVATE_DIR_MODE, PRIVATE_FILE_MODE};
-use crate::doctor::{DoctorContext, RepairResult};
+use crate::doctor::{DoctorContext, PlannedRepair, RepairResult};
 
 pub const FIX_TOKEN_PERMISSIONS: &str = "auth.fix_token_permissions";
 pub const FIX_LOCK_PERMISSIONS: &str = "auth.fix_lock_permissions";
@@ -18,6 +18,133 @@ pub const FIX_CONFIG_DIR_PERMISSIONS: &str = "filesystem.fix_config_dir_permissi
 pub const FIX_PROJECT_CONFIG_PERMISSIONS: &str = "filesystem.fix_project_config_permissions";
 pub const CLEAN_STALE_TEMP_FILES: &str = "filesystem.clean_stale_temp_files";
 pub const CLEAR_CORRUPT_UPDATE_CACHE: &str = "updates.clear_corrupt_cache";
+
+/// Describe what applying `repair_id` would change without modifying any files.
+pub fn plan(ctx: &DoctorContext, repair_id: &str, check_id: &str) -> PlannedRepair {
+    let (target, action, summary) = match repair_id {
+        FIX_TOKEN_PERMISSIONS => match ctx.tokens_file() {
+            Some(path) => (
+                path.display().to_string(),
+                "chmod 0600".to_string(),
+                format!("Restrict token file permissions on {} to 0600.", path.display()),
+            ),
+            None => (
+                "(unavailable)".to_string(),
+                "chmod 0600".to_string(),
+                "Restrict token file permissions (config dir unavailable).".to_string(),
+            ),
+        },
+        FIX_LOCK_PERMISSIONS => match ctx.tokens_file() {
+            Some(path) => {
+                let lock = crate::auth::token::lock_path_for(&path);
+                (
+                    lock.display().to_string(),
+                    "chmod 0600".to_string(),
+                    format!("Restrict session lock permissions on {} to 0600.", lock.display()),
+                )
+            }
+            None => (
+                "(unavailable)".to_string(),
+                "chmod 0600".to_string(),
+                "Restrict session lock permissions (config dir unavailable).".to_string(),
+            ),
+        },
+        FIX_CONFIG_DIR_PERMISSIONS => match &ctx.config_dir {
+            Ok(dir) => (
+                dir.display().to_string(),
+                "chmod 0700".to_string(),
+                format!(
+                    "Restrict configuration directory permissions on {} to 0700.",
+                    dir.display()
+                ),
+            ),
+            Err(err) => (
+                "(unavailable)".to_string(),
+                "chmod 0700".to_string(),
+                format!("Restrict configuration directory permissions ({err})."),
+            ),
+        },
+        FIX_PROJECT_CONFIG_PERMISSIONS => {
+            let path = ctx.cwd.join(CONFIG_FILE);
+            (
+                path.display().to_string(),
+                "chmod 0600".to_string(),
+                format!("Restrict {CONFIG_FILE} permissions on {} to 0600.", path.display()),
+            )
+        }
+        CLEAN_STALE_TEMP_FILES => match &ctx.config_dir {
+            Ok(dir) => {
+                let names = list_temp_files(dir);
+                let detail = if names.is_empty() {
+                    "No regular *.tmp files to remove.".to_string()
+                } else {
+                    format!(
+                        "Delete {} leftover *.tmp file(s): {}",
+                        names.len(),
+                        names.join(", ")
+                    )
+                };
+                (dir.display().to_string(), "delete".to_string(), detail)
+            }
+            Err(err) => (
+                "(unavailable)".to_string(),
+                "delete".to_string(),
+                format!("Delete leftover *.tmp files ({err})."),
+            ),
+        },
+        CLEAR_CORRUPT_UPDATE_CACHE => match ctx.update_cache_file() {
+            Some(path) => (
+                path.display().to_string(),
+                "delete".to_string(),
+                format!("Delete corrupt update cache file {}.", path.display()),
+            ),
+            None => (
+                "(unavailable)".to_string(),
+                "delete".to_string(),
+                "Delete corrupt update cache file (config dir unavailable).".to_string(),
+            ),
+        },
+        _ => (
+            "(none)".to_string(),
+            "none".to_string(),
+            format!("No safe repair registered for `{repair_id}`."),
+        ),
+    };
+    PlannedRepair {
+        repair_id: repair_id.to_string(),
+        check_id: check_id.to_string(),
+        target,
+        action,
+        summary,
+    }
+}
+
+fn list_temp_files(dir: &Path) -> Vec<String> {
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return Vec::new();
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".tmp") {
+            continue;
+        }
+        let Ok(file_meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if !file_meta.file_type().is_symlink() && file_meta.file_type().is_file() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    names
+}
 
 pub fn apply(ctx: &DoctorContext, repair_id: &str, check_id: &str) -> RepairResult {
     let outcome = match repair_id {

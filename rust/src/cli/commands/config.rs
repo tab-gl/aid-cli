@@ -2,14 +2,14 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::config::{paths, project_config, Config};
-use crate::error::{AidError, Result};
+use crate::config::{paths, profiles, project_config, Config};
+use crate::error::{AidError, ErrorKind, Result};
 use crate::sdk::install::{SDK_INSTALL_TIMEOUT_ENV, SDK_RELEASE_BASE_ENV};
-use crate::terminal::{bold, dim, json_output, success, warn};
+use crate::terminal::{bold, dim, info, json_output, success, table, warn};
 use crate::update::{DISABLE_ENV, UPDATE_URL_ENV};
 use crate::util;
 
-const USAGE: &str = "Usage: aid config <show|validate|path> [--json]";
+const USAGE: &str = "Usage: aid config <show|validate|path|profile> [options]";
 
 pub fn run(argv: &[String]) -> Result<()> {
     let Some(first) = argv.first().map(String::as_str) else {
@@ -25,6 +25,7 @@ pub fn run(argv: &[String]) -> Result<()> {
         "show" => run_show(rest),
         "validate" => run_validate(rest),
         "path" => run_path(rest),
+        "profile" | "profiles" => run_profile(rest),
         other => Err(AidError::new(format!(
             "Unknown config subcommand: {other}\n{USAGE}"
         ))),
@@ -37,9 +38,11 @@ fn print_help() {
 {USAGE}
 
 SUBCOMMANDS
-  show [--json]       Show effective configuration values, sources, and paths (redacted)
-  validate [--json]   Validate environment variables, proxy settings, and local .aid.json
-  path [--json]       Print configuration directory and key file paths"
+  show [--json]                               Show effective config, sources, and paths (redacted)
+  validate [--json]                           Validate env vars, profiles.json, proxies, .aid.json
+  path [--json]                               Print configuration directory and key file paths
+  profile <list|create|use|delete|current|show>
+                                              Manage named configuration profiles and token isolation"
     );
 }
 
@@ -152,9 +155,15 @@ fn run_show(argv: &[String]) -> Result<()> {
         "update_cache": update_cache,
     });
 
+    let active_profile = paths::config_dir()
+        .ok()
+        .and_then(|dir| profiles::active_name_best_effort(&dir))
+        .unwrap_or_else(|| profiles::DEFAULT_PROFILE_NAME.to_string());
+
     if as_json {
         json_output(&json!({
             "schema_version": 1,
+            "profile": active_profile,
             "values": values,
             "sources": sources,
             "paths": paths_obj,
@@ -163,6 +172,7 @@ fn run_show(argv: &[String]) -> Result<()> {
     }
 
     println!("{}", bold("Ace ID CLI Configuration"));
+    println!("  {:<22} {}", dim("profile:"), active_profile);
     for (key, value) in &values {
         let src = sources.get(key).and_then(Value::as_str).unwrap_or("env");
         let rendered = match value {
@@ -287,8 +297,13 @@ fn run_validate(argv: &[String]) -> Result<()> {
         }
     }
 
-    if let Err(err) = paths::config_dir() {
-        errors.push(json!({ "key": "config_dir", "message": err.message() }));
+    match paths::config_dir() {
+        Err(err) => errors.push(json!({ "key": "config_dir", "message": err.message() })),
+        Ok(dir) => {
+                    if let Err(err) = profiles::load_from(&dir) {
+                errors.push(json!({ "key": profiles::PROFILES_FILE, "message": err.message() }));
+            }
+        }
     }
 
     if let Ok(cwd) = std::env::current_dir() {
@@ -369,5 +384,435 @@ fn run_path(argv: &[String]) -> Result<()> {
         return Ok(());
     }
     println!("{config_dir}");
+    Ok(())
+}
+
+fn run_profile(argv: &[String]) -> Result<()> {
+    let usage = "Usage: aid config profile <list|create|use|delete|current|show> [options]";
+    let Some(sub) = argv.first().map(String::as_str) else {
+        println!("{usage}");
+        return Err(AidError::with_kind(ErrorKind::Usage, usage));
+    };
+    if matches!(sub, "--help" | "-h" | "help") {
+        println!(
+            "\
+{usage}
+
+SUBCOMMANDS
+  list [--json]                   List saved profiles and highlight the active one
+  current [--json]                Print the active profile name (default if unset)
+  show [<name>] [--json]          Show settings and isolated token path for a profile
+  create <name> [--issuer <url>] [--client-id <id>] [--port <n>] [--scopes <s>] [--use] [--json]
+                                  Create or update a named profile
+  use <name|default> [--json]     Switch the active profile (use `default` to reset)
+  delete <name> [--purge-tokens] [--json]
+                                  Delete a named profile (optionally delete its token file)"
+        );
+        return Ok(());
+    }
+    let rest = &argv[1..];
+    match sub {
+        "list" | "ls" => profile_list(rest),
+        "current" => profile_current(rest),
+        "show" => profile_show(rest),
+        "create" | "set" => profile_create(rest),
+        "use" | "switch" => profile_use(rest),
+        "delete" | "rm" => profile_delete(rest),
+        other => Err(AidError::with_kind(
+            ErrorKind::Usage,
+            format!("Unknown profile subcommand: {other}\n{usage}"),
+        )),
+    }
+}
+
+fn profile_list(argv: &[String]) -> Result<()> {
+    let Some(as_json) = parse_json_flag(argv, "Usage: aid config profile list [--json]")? else {
+        return Ok(());
+    };
+    let dir = paths::config_dir()?;
+    let store = profiles::load_from(&dir)?;
+    let active = profiles::active_name_best_effort(&dir)
+        .unwrap_or_else(|| profiles::DEFAULT_PROFILE_NAME.to_string());
+
+    let mut items = vec![json!({
+        "name": profiles::DEFAULT_PROFILE_NAME,
+        "active": active == profiles::DEFAULT_PROFILE_NAME,
+        "issuer": null,
+        "tokens_file": profiles::tokens_file_for(&dir, None).display().to_string(),
+    })];
+    let mut rows = vec![vec![
+        if active == profiles::DEFAULT_PROFILE_NAME {
+            "* default".to_string()
+        } else {
+            "default".to_string()
+        },
+        "(default / env)".to_string(),
+        profiles::tokens_file_for(&dir, None).display().to_string(),
+    ]];
+    for (name, settings) in &store.profiles {
+        let is_active = active == *name;
+        let tokens_path = profiles::tokens_file_for(&dir, Some(name))
+            .display()
+            .to_string();
+        items.push(json!({
+            "name": name,
+            "active": is_active,
+            "issuer": settings.issuer,
+            "client_id": settings.client_id,
+            "callback_port": settings.callback_port,
+            "tokens_file": tokens_path,
+        }));
+        rows.push(vec![
+            if is_active {
+                format!("* {name}")
+            } else {
+                name.clone()
+            },
+            settings
+                .issuer
+                .clone()
+                .unwrap_or_else(|| "(inherit default)".to_string()),
+            tokens_path,
+        ]);
+    }
+    if as_json {
+        json_output(&json!({
+            "schema_version": 1,
+            "active": active,
+            "profiles": items,
+        }));
+        return Ok(());
+    }
+    table(&["PROFILE", "ISSUER", "TOKENS FILE"], &rows);
+    Ok(())
+}
+
+fn profile_current(argv: &[String]) -> Result<()> {
+    let Some(as_json) = parse_json_flag(argv, "Usage: aid config profile current [--json]")? else {
+        return Ok(());
+    };
+    let dir = paths::config_dir()?;
+    let active = profiles::active_name_best_effort(&dir)
+        .unwrap_or_else(|| profiles::DEFAULT_PROFILE_NAME.to_string());
+    let tokens_file = profiles::tokens_file_for(
+        &dir,
+        (active != profiles::DEFAULT_PROFILE_NAME).then_some(active.as_str()),
+    );
+    if as_json {
+        json_output(&json!({
+            "schema_version": 1,
+            "profile": active,
+            "tokens_file": tokens_file.display().to_string(),
+        }));
+    } else {
+        println!("{active}");
+    }
+    Ok(())
+}
+
+fn profile_show(argv: &[String]) -> Result<()> {
+    let usage = "Usage: aid config profile show [<name>] [--json]";
+    let mut name: Option<String> = None;
+    let mut as_json = false;
+    for arg in argv {
+        match arg.as_str() {
+            "--help" | "-h" => {
+                println!("{usage}");
+                return Ok(());
+            }
+            "--json" => as_json = true,
+            other if other.starts_with('-') => {
+                return Err(AidError::with_kind(
+                    ErrorKind::Usage,
+                    format!("Unknown flag: {other}\n{usage}"),
+                ));
+            }
+            other if name.is_none() => name = Some(other.to_string()),
+            other => {
+                return Err(AidError::with_kind(
+                    ErrorKind::Usage,
+                    format!("Unexpected argument: {other}\n{usage}"),
+                ));
+            }
+        }
+    }
+    let dir = paths::config_dir()?;
+    let store = profiles::load_from(&dir)?;
+    let target = name
+        .or_else(|| profiles::active_name_best_effort(&dir))
+        .unwrap_or_else(|| profiles::DEFAULT_PROFILE_NAME.to_string());
+    let settings = if target == profiles::DEFAULT_PROFILE_NAME {
+        profiles::ProfileSettings::default()
+    } else {
+        store.profiles.get(&target).cloned().ok_or_else(|| {
+            AidError::with_kind(
+                ErrorKind::NotFound,
+                format!("Profile `{target}` does not exist."),
+            )
+        })?
+    };
+    let tokens_file = profiles::tokens_file_for(
+        &dir,
+        (target != profiles::DEFAULT_PROFILE_NAME).then_some(target.as_str()),
+    );
+    if as_json {
+        json_output(&json!({
+            "schema_version": 1,
+            "name": target,
+            "settings": settings,
+            "tokens_file": tokens_file.display().to_string(),
+        }));
+    } else {
+        println!("  {:<18} {}", dim("Profile:"), bold(&target));
+        if let Some(issuer) = &settings.issuer {
+            println!("  {:<18} {issuer}", dim("Issuer:"));
+        }
+        if let Some(cid) = &settings.client_id {
+            println!("  {:<18} {cid}", dim("Client ID:"));
+        }
+        if let Some(port) = settings.callback_port {
+            println!("  {:<18} {port}", dim("Callback port:"));
+        }
+        if let Some(scopes) = &settings.scopes {
+            println!("  {:<18} {scopes}", dim("Scopes:"));
+        }
+        println!("  {:<18} {}", dim("Tokens file:"), tokens_file.display());
+    }
+    Ok(())
+}
+
+fn profile_create(argv: &[String]) -> Result<()> {
+    let usage =
+        "Usage: aid config profile create <name> [--issuer <url>] [--client-id <id>] [--port <n>] [--scopes <s>] [--use] [--json]";
+    let mut name: Option<String> = None;
+    let mut settings = profiles::ProfileSettings::default();
+    let mut activate = false;
+    let mut as_json = false;
+    let mut i = 0;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "--help" | "-h" => {
+                println!("{usage}");
+                return Ok(());
+            }
+            "--use" => activate = true,
+            "--json" => as_json = true,
+            "--issuer" => {
+                let Some(val) = argv.get(i + 1) else {
+                    return Err(AidError::with_kind(ErrorKind::Usage, "--issuer requires a value."));
+                };
+                settings.issuer = Some(crate::config::normalize_issuer(val)?);
+                i += 1;
+            }
+            "--client-id" => {
+                let Some(val) = argv.get(i + 1) else {
+                    return Err(AidError::with_kind(
+                        ErrorKind::Usage,
+                        "--client-id requires a value.",
+                    ));
+                };
+                if val.trim().is_empty() {
+                    return Err(AidError::with_kind(
+                        ErrorKind::ConfigInvalid,
+                        "--client-id must not be empty.",
+                    ));
+                }
+                settings.client_id = Some(val.trim().to_string());
+                i += 1;
+            }
+            "--port" => {
+                let Some(val) = argv.get(i + 1) else {
+                    return Err(AidError::with_kind(ErrorKind::Usage, "--port requires a value."));
+                };
+                settings.callback_port = Some(crate::config::parse_port(Some(val.as_str()))?);
+                i += 1;
+            }
+            "--scopes" => {
+                let Some(val) = argv.get(i + 1) else {
+                    return Err(AidError::with_kind(ErrorKind::Usage, "--scopes requires a value."));
+                };
+                settings.scopes = Some(val.trim().to_string());
+                i += 1;
+            }
+            other if other.starts_with('-') => {
+                return Err(AidError::with_kind(
+                    ErrorKind::Usage,
+                    format!("Unknown flag: {other}\n{usage}"),
+                ));
+            }
+            other if name.is_none() => name = Some(other.to_string()),
+            other => {
+                return Err(AidError::with_kind(
+                    ErrorKind::Usage,
+                    format!("Unexpected argument: {other}\n{usage}"),
+                ));
+            }
+        }
+        i += 1;
+    }
+    let Some(name) = name else {
+        return Err(AidError::with_kind(ErrorKind::Usage, usage));
+    };
+    profiles::validate_name(&name)?;
+    let dir = paths::config_dir()?;
+    let mut store = profiles::load_from(&dir)?;
+    store.profiles.insert(name.clone(), settings.clone());
+    if activate {
+        store.active = Some(name.clone());
+    }
+    profiles::save_to(&dir, &store)?;
+    let tokens_file = profiles::tokens_file_for(&dir, Some(&name));
+    if as_json {
+        json_output(&json!({
+            "schema_version": 1,
+            "name": name,
+            "active": store.active.as_deref() == Some(name.as_str()),
+            "settings": settings,
+            "tokens_file": tokens_file.display().to_string(),
+        }));
+    } else {
+        success(&format!(
+            "Saved profile `{name}` (tokens isolated at {}).",
+            tokens_file.display()
+        ));
+        if activate {
+            info(&format!("Switched active profile to `{name}`."));
+        }
+    }
+    Ok(())
+}
+
+fn profile_use(argv: &[String]) -> Result<()> {
+    let usage = "Usage: aid config profile use <name|default> [--json]";
+    let mut name: Option<String> = None;
+    let mut as_json = false;
+    for arg in argv {
+        match arg.as_str() {
+            "--help" | "-h" => {
+                println!("{usage}");
+                return Ok(());
+            }
+            "--json" => as_json = true,
+            other if other.starts_with('-') => {
+                return Err(AidError::with_kind(
+                    ErrorKind::Usage,
+                    format!("Unknown flag: {other}\n{usage}"),
+                ));
+            }
+            other if name.is_none() => name = Some(other.to_string()),
+            other => {
+                return Err(AidError::with_kind(
+                    ErrorKind::Usage,
+                    format!("Unexpected argument: {other}\n{usage}"),
+                ));
+            }
+        }
+    }
+    let Some(name) = name else {
+        return Err(AidError::with_kind(ErrorKind::Usage, usage));
+    };
+    let dir = paths::config_dir()?;
+    let mut store = profiles::load_from(&dir)?;
+    let target = if name == profiles::DEFAULT_PROFILE_NAME {
+        store.active = None;
+        None
+    } else {
+        profiles::validate_name(&name)?;
+        if !store.profiles.contains_key(&name) {
+            return Err(AidError::with_kind(
+                ErrorKind::NotFound,
+                format!(
+                    "Profile `{name}` does not exist. Create it with `aid config profile create {name}`."
+                ),
+            ));
+        }
+        store.active = Some(name.clone());
+        Some(name.as_str())
+    };
+    profiles::save_to(&dir, &store)?;
+    let tokens_file = profiles::tokens_file_for(&dir, target);
+    if as_json {
+        json_output(&json!({
+            "schema_version": 1,
+            "active": target.unwrap_or(profiles::DEFAULT_PROFILE_NAME),
+            "tokens_file": tokens_file.display().to_string(),
+        }));
+    } else {
+        success(&format!(
+            "Active profile set to `{}` (tokens: {}).",
+            target.unwrap_or(profiles::DEFAULT_PROFILE_NAME),
+            tokens_file.display()
+        ));
+    }
+    Ok(())
+}
+
+fn profile_delete(argv: &[String]) -> Result<()> {
+    let usage = "Usage: aid config profile delete <name> [--purge-tokens] [--json]";
+    let mut name: Option<String> = None;
+    let mut purge = false;
+    let mut as_json = false;
+    for arg in argv {
+        match arg.as_str() {
+            "--help" | "-h" => {
+                println!("{usage}");
+                return Ok(());
+            }
+            "--purge-tokens" => purge = true,
+            "--json" => as_json = true,
+            other if other.starts_with('-') => {
+                return Err(AidError::with_kind(
+                    ErrorKind::Usage,
+                    format!("Unknown flag: {other}\n{usage}"),
+                ));
+            }
+            other if name.is_none() => name = Some(other.to_string()),
+            other => {
+                return Err(AidError::with_kind(
+                    ErrorKind::Usage,
+                    format!("Unexpected argument: {other}\n{usage}"),
+                ));
+            }
+        }
+    }
+    let Some(name) = name else {
+        return Err(AidError::with_kind(ErrorKind::Usage, usage));
+    };
+    if name == profiles::DEFAULT_PROFILE_NAME {
+        return Err(AidError::with_kind(
+            ErrorKind::ConfigInvalid,
+            "The built-in `default` profile cannot be deleted.",
+        ));
+    }
+    profiles::validate_name(&name)?;
+    let dir = paths::config_dir()?;
+    let mut store = profiles::load_from(&dir)?;
+    if store.profiles.remove(&name).is_none() {
+        return Err(AidError::with_kind(
+            ErrorKind::NotFound,
+            format!("Profile `{name}` does not exist."),
+        ));
+    }
+    if store.active.as_deref() == Some(name.as_str()) {
+        store.active = None;
+    }
+    profiles::save_to(&dir, &store)?;
+    let mut tokens_removed = false;
+    if purge {
+        let profile_dir = dir.join("profiles").join(&name);
+        if std::fs::symlink_metadata(&profile_dir).is_ok_and(|m| m.file_type().is_dir()) {
+            let _ = std::fs::remove_dir_all(&profile_dir);
+            tokens_removed = true;
+        }
+    }
+    if as_json {
+        json_output(&json!({
+            "schema_version": 1,
+            "deleted": name,
+            "tokens_removed": tokens_removed,
+        }));
+    } else {
+        success(&format!("Deleted profile `{name}`."));
+    }
     Ok(())
 }

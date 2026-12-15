@@ -31,10 +31,36 @@ pub struct SdkStatus {
     pub package_manager: Option<String>,
     pub declared_version: Option<String>,
     pub installed_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_version: Option<String>,
     pub compatible: Option<bool>,
+    pub legacy_sdk_detected: bool,
     pub artifact_path: Option<String>,
     pub artifact_verified: Option<bool>,
     pub issues: Vec<String>,
+}
+
+/// Validate a project SDK version string (`1.1`, `0.2.5`, `1.2.3-rc.1`, etc.).
+pub fn validate_version(raw: &str) -> crate::error::Result<String> {
+    let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err(crate::error::AidError::with_kind(
+            crate::error::ErrorKind::SdkError,
+            format!("Invalid SDK version `{raw}`."),
+        ));
+    }
+    let valid_chars = trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
+    let starts_digit = trimmed.chars().next().is_some_and(|c| c.is_ascii_digit());
+    let has_dot = trimmed.contains('.');
+    if !valid_chars || !starts_digit || !has_dot || trimmed.contains("..") {
+        return Err(crate::error::AidError::with_kind(
+            crate::error::ErrorKind::SdkError,
+            format!("Invalid SDK version `{raw}`. Expected a version such as 0.2.5 or 1.1."),
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 /// Inspect SDK state for the project at `root` without modifying any files.
@@ -44,10 +70,33 @@ pub fn inspect_status(root: &Path) -> Result<SdkStatus> {
         &root.join(project_config::CONFIG_FILE),
         project_config::CONFIG_FILE,
     )?;
+    let pinned_version = config
+        .as_ref()
+        .and_then(|map| map.get("sdk_pin"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let legacy_in_config = config
+        .as_ref()
+        .and_then(|map| map.get("sdk"))
+        .and_then(|v| v.as_str())
+        == Some(project::LEGACY_SDK_PACKAGE);
     let mut issues = Vec::new();
 
     match detected.sdk_mode {
         SdkMode::Build => {
+            let legacy_in_pkg =
+                project::declared_dependency_version(root, project::LEGACY_SDK_PACKAGE).is_some();
+            let legacy_sdk_detected = legacy_in_pkg || legacy_in_config;
+            if legacy_sdk_detected {
+                issues.push(format!(
+                    "Legacy package `{}` was renamed to `{}`. Run `aid migrate` or reinstall `{}`.",
+                    project::LEGACY_SDK_PACKAGE,
+                    project::SDK_PACKAGE,
+                    project::SDK_PACKAGE
+                ));
+            }
             let declared_version = project::declared_dependency_version(root, &detected.sdk);
             let installed_version = project::installed_sdk_version(root, &detected.sdk);
             let compatible = match (declared_version.as_deref(), installed_version.as_deref()) {
@@ -69,6 +118,13 @@ pub fn inspect_status(root: &Path) -> Result<SdkStatus> {
                             "Installed {} ({installed}) does not match package.json ({range}).",
                             detected.sdk
                         ));
+                    }
+                    if let Some(pin) = &pinned_version {
+                        if pin != installed {
+                            issues.push(format!(
+                                "SDK is pinned to {pin} in .aid.json, but {installed} is installed."
+                            ));
+                        }
                     }
                     if let Some(configured) = config
                         .as_ref()
@@ -92,7 +148,9 @@ pub fn inspect_status(root: &Path) -> Result<SdkStatus> {
                 package_manager: detected.package_manager,
                 declared_version,
                 installed_version,
+                pinned_version,
                 compatible,
+                legacy_sdk_detected,
                 artifact_path: None,
                 artifact_verified: None,
                 issues,
@@ -147,6 +205,14 @@ pub fn inspect_status(root: &Path) -> Result<SdkStatus> {
                 },
             };
 
+            if let Some(pin) = &pinned_version {
+                if pin != install::ANDROID_SDK_RELEASE {
+                    issues.push(format!(
+                        "Android SDK is pinned to {pin}, but only {} has a verified SHA-256 checksum.",
+                        install::ANDROID_SDK_RELEASE
+                    ));
+                }
+            }
             Ok(SdkStatus {
                 schema_version: 1,
                 project_type: detected.kind,
@@ -155,7 +221,9 @@ pub fn inspect_status(root: &Path) -> Result<SdkStatus> {
                 package_manager: None,
                 declared_version: Some(install::ANDROID_SDK_RELEASE.to_string()),
                 installed_version,
+                pinned_version,
                 compatible: artifact_verified,
+                legacy_sdk_detected: false,
                 artifact_path: Some(rel_path),
                 artifact_verified,
                 issues,
@@ -169,7 +237,9 @@ pub fn inspect_status(root: &Path) -> Result<SdkStatus> {
             package_manager: None,
             declared_version: None,
             installed_version: None,
+            pinned_version,
             compatible: None,
+            legacy_sdk_detected: legacy_in_config,
             artifact_path: None,
             artifact_verified: None,
             issues,

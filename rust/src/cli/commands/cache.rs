@@ -41,7 +41,8 @@ fn print_help() {
 
 SUBCOMMANDS
   status [--json]                     Show cache entries and byte sizes
-  clean [--update] [--all] [--json]   Remove cached files (never removes tokens or .aid.json)"
+  clean [--update] [--all] [--dry-run] [--json]
+                                      Remove cached files (never removes tokens or .aid.json)"
     );
 }
 
@@ -139,10 +140,10 @@ fn run_status(argv: &[String]) -> Result<()> {
     println!("{}", bold("Ace ID CLI Cache"));
     println!("  {:<12} {}", dim("Directory:"), dir.display());
     println!(
-        "  {:<12} {} ({} bytes)",
+        "  {:<12} {} ({})",
         dim("Entries:"),
         entries.len(),
-        total_bytes
+        crate::terminal::format_bytes(total_bytes)
     );
     for entry in &entries {
         let suffix = if entry.is_symlink { " [symlink]" } else { "" };
@@ -157,19 +158,21 @@ fn run_status(argv: &[String]) -> Result<()> {
 fn run_clean(argv: &[String]) -> Result<()> {
     let mut only_update = false;
     let mut all = false;
+    let mut dry_run = false;
     let mut as_json = false;
     for arg in argv {
         match arg.as_str() {
             "--help" | "-h" => {
-                println!("Usage: aid cache clean [--update] [--all] [--json]");
+                println!("Usage: aid cache clean [--update] [--all] [--dry-run] [--json]");
                 return Ok(());
             }
             "--update" => only_update = true,
             "--all" => all = true,
+            "--dry-run" => dry_run = true,
             "--json" => as_json = true,
             other => {
                 return Err(AidError::new(format!(
-                    "Unknown flag for `aid cache clean`: {other}\nUsage: aid cache clean [--update] [--all] [--json]"
+                    "Unknown flag for `aid cache clean`: {other}\nUsage: aid cache clean [--update] [--all] [--dry-run] [--json]"
                 )));
             }
         }
@@ -189,6 +192,11 @@ fn run_clean(argv: &[String]) -> Result<()> {
             skipped.push(entry.name);
             continue;
         }
+        if dry_run {
+            freed_bytes += entry.bytes;
+            removed.push(entry.name);
+            continue;
+        }
         match fs::remove_file(&entry.path) {
             Ok(()) => {
                 freed_bytes += entry.bytes;
@@ -203,6 +211,7 @@ fn run_clean(argv: &[String]) -> Result<()> {
     if as_json {
         json_output(&json!({
             "schema_version": 1,
+            "dry_run": dry_run,
             "directory": dir.display().to_string(),
             "removed": removed,
             "skipped": skipped,
@@ -213,10 +222,17 @@ fn run_clean(argv: &[String]) -> Result<()> {
 
     if removed.is_empty() {
         success("Cache is already clean.");
+    } else if dry_run {
+        crate::terminal::info(&format!(
+            "Would remove {} cache file(s), reclaiming {} (dry run).",
+            removed.len(),
+            crate::terminal::format_bytes(freed_bytes)
+        ));
     } else {
         success(&format!(
-            "Removed {} cache file(s), freed {freed_bytes} bytes.",
-            removed.len()
+            "Removed {} cache file(s), freed {}.",
+            removed.len(),
+            crate::terminal::format_bytes(freed_bytes)
         ));
     }
     for name in &skipped {

@@ -23,13 +23,16 @@ use crate::terminal::{command_list, show_banner, usage};
 pub const SCHEMA_VERSION: u32 = 1;
 
 pub const USAGE: &str =
-    "Usage: aid doctor [--verbose] [--json] [--fix] [--offline] [--check <category>...]";
+    "Usage: aid doctor [--verbose] [--json] [--fix] [--dry-run] [--yes] [--offline] [--report] [--check <category>...]";
 
-const OPTIONS: [args::Opt; 6] = [
+const OPTIONS: [args::Opt; 9] = [
     flag("verbose", None),
     flag("json", None),
     flag("fix", None),
+    flag("dry-run", None),
+    flag("yes", Some('y')),
     flag("offline", None),
+    flag("report", None),
     multi("check", None),
     flag("help", Some('h')),
 ];
@@ -247,6 +250,15 @@ impl CheckResult {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PlannedRepair {
+    pub repair_id: String,
+    pub check_id: String,
+    pub target: String,
+    pub action: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct RepairResult {
     pub repair_id: String,
     pub check_id: String,
@@ -287,9 +299,13 @@ pub struct DoctorReport {
     pub cli_version: String,
     pub generated_at: String,
     pub offline: bool,
+    pub dry_run: bool,
+    pub profile: String,
     pub categories: Vec<Category>,
     pub summary: Summary,
     pub checks: Vec<CheckResult>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub planned_repairs: Vec<PlannedRepair>,
     pub repairs: Vec<RepairResult>,
 }
 
@@ -304,7 +320,10 @@ pub struct DoctorOptions {
     pub verbose: bool,
     pub json: bool,
     pub fix: bool,
+    pub dry_run: bool,
+    pub assume_yes: bool,
     pub offline: bool,
+    pub report: bool,
     pub categories: Vec<Category>,
 }
 
@@ -337,8 +356,18 @@ impl DoctorContext {
         self.env_snapshot.get(key).map(String::as_str)
     }
 
+    pub fn active_profile(&self) -> Option<String> {
+        let dir = self.config_dir.as_ref().ok()?;
+        crate::config::profiles::active_name_best_effort(dir)
+    }
+
     pub fn tokens_file(&self) -> Option<PathBuf> {
-        self.config_dir.as_ref().ok().map(|d| d.join("tokens.json"))
+        let dir = self.config_dir.as_ref().ok()?;
+        let active = crate::config::profiles::active_name_best_effort(dir);
+        Some(crate::config::profiles::tokens_file_for(
+            dir,
+            active.as_deref(),
+        ))
     }
 
     pub fn update_cache_file(&self) -> Option<PathBuf> {
@@ -362,10 +391,13 @@ pub fn run(argv: &[String]) -> Result<()> {
 
     let categories = resolve_categories(&parsed.values("check"))?;
     let options = DoctorOptions {
-        verbose: parsed.flag("verbose"),
+        verbose: parsed.flag("verbose") || crate::terminal::is_verbose(),
         json: parsed.flag("json"),
         fix: parsed.flag("fix"),
+        dry_run: parsed.flag("dry-run"),
+        assume_yes: parsed.flag("yes"),
         offline: parsed.flag("offline"),
+        report: parsed.flag("report"),
         categories,
     };
 
@@ -374,6 +406,8 @@ pub fn run(argv: &[String]) -> Result<()> {
 
     if options.json {
         report::print_json(&report);
+    } else if options.report {
+        report::print_copyable_report(&report);
     } else {
         report::print_human(&report, options.verbose);
     }
@@ -435,6 +469,9 @@ OPTIONS
         ("--verbose", "Show detailed evidence for every check"),
         ("--json", "Emit machine-readable JSON (schema_version: 1)"),
         ("--fix", "Apply safe, reversible local repairs"),
+        ("--dry-run", "Preview planned repairs without modifying files"),
+        ("-y, --yes", "Apply planned repairs without prompting"),
+        ("--report", "Print a secret-safe Markdown diagnostic report"),
         ("--offline", "Skip checks that require network access"),
         (
             "--check <category>",
@@ -480,9 +517,12 @@ mod tests {
             cli_version: "2.1.0".to_string(),
             generated_at: "2026-12-15T00:00:00.000Z".to_string(),
             offline: true,
+            dry_run: false,
+            profile: "default".to_string(),
             categories: vec![Category::Environment, Category::Auth, Category::Network],
             summary: Summary::from_checks(&checks),
             checks,
+            planned_repairs: Vec::new(),
             repairs: Vec::new(),
         };
         assert!(!report.has_errors());

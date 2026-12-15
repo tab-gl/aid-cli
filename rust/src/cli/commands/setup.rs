@@ -23,7 +23,7 @@ use crate::sdk::{
     STATUS_INSTALL_FAILED, STATUS_NOT_APPLICABLE, STATUS_SKIPPED,
 };
 use crate::terminal::output::show_banner;
-use crate::terminal::{confirm, dim, fields, heading, is_interactive, prompt, success, warn};
+use crate::terminal::{confirm, dim, fields, heading, is_interactive, success, warn};
 
 pub const USAGE: &str = "Usage: aid setup [--interactive] [--name <name>] [--redirect <uri>] \
 [--scope <scope>...] [--recover] [--force]";
@@ -433,6 +433,7 @@ pub fn run(argv: &[String]) -> Result<()> {
         }
     }
     progress.complete(6, "Project configuration saved");
+    crate::config::projects::register_best_effort(&root, &document);
 
     success("Ace ID project configured.");
     let mut rows: Vec<(&str, Option<String>)> = vec![
@@ -467,18 +468,75 @@ pub struct Settings {
 }
 
 fn collect_wizard_values(defaults: &Settings) -> Result<Settings> {
-    let name = prompt("Project name", &defaults.name)?;
-    let redirect = prompt("Redirect URI", &defaults.redirect)?;
-    let scopes = prompt("Scopes (space-separated)", &defaults.scopes.join(" "))?;
-    if name.trim().is_empty() {
-        return Err(AidError::new("Project name cannot be empty."));
+    use crate::terminal::{prompt_step, step_banner, StepInput};
+
+    let mut name = defaults.name.clone();
+    let mut redirect = defaults.redirect.clone();
+    let mut scopes = defaults.scopes.join(" ");
+    let mut step: usize = 0;
+
+    println!(
+        "\n  {}\n",
+        dim("Tip: press Enter to keep defaults, type `back` to go back, or `cancel` to abort.")
+    );
+    loop {
+        match step {
+            0 => {
+                step_banner(1, 3, "Project name");
+                match prompt_step("Project name", &name, false)? {
+                    StepInput::Value(v) if !v.trim().is_empty() => {
+                        name = v.trim().to_string();
+                        step = 1;
+                    }
+                    StepInput::Value(_) => warn("Project name cannot be empty."),
+                    StepInput::Back => {}
+                    StepInput::Cancel => {
+                        return Err(AidError::with_kind(
+                            crate::error::ErrorKind::Cancelled,
+                            "Setup cancelled.",
+                        ));
+                    }
+                }
+            }
+            1 => {
+                step_banner(2, 3, "Redirect URI");
+                match prompt_step("Redirect URI", &redirect, true)? {
+                    StepInput::Value(v) if !v.trim().is_empty() => {
+                        redirect = v.trim().to_string();
+                        step = 2;
+                    }
+                    StepInput::Value(_) => warn("Redirect URI cannot be empty."),
+                    StepInput::Back => step = 0,
+                    StepInput::Cancel => {
+                        return Err(AidError::with_kind(
+                            crate::error::ErrorKind::Cancelled,
+                            "Setup cancelled.",
+                        ));
+                    }
+                }
+            }
+            _ => {
+                step_banner(3, 3, "OAuth scopes");
+                match prompt_step("Scopes (space-separated)", &scopes, true)? {
+                    StepInput::Value(v) => {
+                        scopes = v;
+                        break;
+                    }
+                    StepInput::Back => step = 1,
+                    StepInput::Cancel => {
+                        return Err(AidError::with_kind(
+                            crate::error::ErrorKind::Cancelled,
+                            "Setup cancelled.",
+                        ));
+                    }
+                }
+            }
+        }
     }
-    if redirect.trim().is_empty() {
-        return Err(AidError::new("Redirect URI cannot be empty."));
-    }
+
     Ok(Settings {
-        name: name.trim().to_string(),
-        redirect: redirect.trim().to_string(),
+        name,
+        redirect,
         scopes: normalize_scopes(&scopes),
     })
 }

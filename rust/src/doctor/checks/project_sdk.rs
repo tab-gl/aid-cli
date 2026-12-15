@@ -278,8 +278,30 @@ fn check_js_sdk(root: &Path, project: &Project, doc: Option<&Value>) -> CheckRes
         .and_then(Value::as_str)
         .map(str::to_string);
 
+    let legacy_pkg = declared_dependency_version(root, crate::project::LEGACY_SDK_PACKAGE);
+    let legacy_cfg = doc.and_then(|d| d.get("sdk")).and_then(Value::as_str)
+        == Some(crate::project::LEGACY_SDK_PACKAGE);
+    let pinned = doc
+        .and_then(|d| d.get("sdk_pin"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
+    if legacy_pkg.is_some() || legacy_cfg {
+        warnings.push(
+            "Legacy `ace-id-sdk` detected; it was renamed to `ace-id`. Run `aid migrate`."
+                .to_string(),
+        );
+    }
+    if let (Some(pin), Some(inst)) = (&pinned, &installed) {
+        if pin != inst {
+            errors.push(format!(
+                "SDK is pinned to {pin} in .aid.json, but installed version is {inst}."
+            ));
+        }
+    }
     if !manager_ok {
         warnings.push(format!(
             "Package manager `{manager}` was not found on PATH."
