@@ -616,17 +616,18 @@ fn classify(transport: &ureq::Transport) -> HttpError {
 }
 
 fn io_error_is_timeout(err: &std::io::Error) -> bool {
-    if matches!(
+    let by_kind = matches!(
         err.kind(),
         std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-    ) {
-        return true;
-    }
+    );
     #[cfg(windows)]
-    if err.raw_os_error() == Some(10060) {
-        return true;
+    {
+        by_kind || err.raw_os_error() == Some(10060)
     }
-    false
+    #[cfg(not(windows))]
+    {
+        by_kind
+    }
 }
 
 fn error_chain_is_timeout(mut err: &(dyn std::error::Error + 'static)) -> bool {
