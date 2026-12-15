@@ -56,7 +56,9 @@ OPTIONS
             "--json" => as_json = true,
             "--version" => {
                 let Some(value) = argv.get(i + 1) else {
-                    return Err(AidError::new(format!("--version requires a value.\n{USAGE}")));
+                    return Err(AidError::new(format!(
+                        "--version requires a value.\n{USAGE}"
+                    )));
                 };
                 target_version = Some(value.clone());
                 i += 1;
@@ -64,7 +66,9 @@ OPTIONS
             other if other.starts_with("--version=") => {
                 let value = &other["--version=".len()..];
                 if value.is_empty() {
-                    return Err(AidError::new(format!("--version requires a value.\n{USAGE}")));
+                    return Err(AidError::new(format!(
+                        "--version requires a value.\n{USAGE}"
+                    )));
                 }
                 target_version = Some(value.to_string());
             }
@@ -110,7 +114,9 @@ OPTIONS
             if update_available {
                 info(&format!("Cached latest release is v{latest} (current: v{current}). Re-run without --offline to upgrade."));
             } else {
-                success(&format!("v{current} matches or exceeds cached release v{latest}."));
+                success(&format!(
+                    "v{current} matches or exceeds cached release v{latest}."
+                ));
             }
         } else {
             warn("Offline mode enabled and no cached update metadata was found.");
@@ -313,12 +319,16 @@ fn fetch_release(config: &Config, explicit_version: Option<&str>) -> Result<Rele
             .unwrap_or_else(|| DEFAULT_RELEASE_URL.to_string())
     };
 
-    let response = Request::new("GET", &url, config.request_timeout.max(Duration::from_secs(5)))
-        .header("accept", "application/vnd.github+json")
-        .header("user-agent", USER_AGENT)
-        .follow_redirects(5)
-        .send()
-        .map_err(|err| AidError::new(format!("Could not fetch release metadata: {err}")))?;
+    let response = Request::new(
+        "GET",
+        &url,
+        config.request_timeout.max(Duration::from_secs(5)),
+    )
+    .header("accept", "application/vnd.github+json")
+    .header("user-agent", USER_AGENT)
+    .follow_redirects(5)
+    .send()
+    .map_err(|err| AidError::new(format!("Could not fetch release metadata: {err}")))?;
 
     if !(200..300).contains(&response.status) {
         return Err(AidError::new(format!(
@@ -440,10 +450,7 @@ fn parse_checksum(contents: &str, asset_name: &str) -> Option<String> {
         let mut parts = trimmed.split_whitespace();
         let hash = parts.next()?;
         let name = parts.next()?.trim_start_matches('*');
-        if name == asset_name
-            && hash.len() == 64
-            && hash.bytes().all(|b| b.is_ascii_hexdigit())
-        {
+        if name == asset_name && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Some(hash.to_ascii_lowercase());
         }
     }

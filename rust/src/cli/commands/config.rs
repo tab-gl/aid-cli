@@ -109,7 +109,10 @@ fn run_show(argv: &[String]) -> Result<()> {
         "callback_timeout_ms".to_string(),
         json!(config.callback_timeout.as_millis() as u64),
     );
-    values.insert("refresh_leeway_ms".to_string(), json!(config.refresh_leeway_ms));
+    values.insert(
+        "refresh_leeway_ms".to_string(),
+        json!(config.refresh_leeway_ms),
+    );
     values.insert(
         "update_check_disabled".to_string(),
         json!(std::env::var_os(DISABLE_ENV).is_some()),
@@ -124,7 +127,11 @@ fn run_show(argv: &[String]) -> Result<()> {
     if let Some(no_proxy) = std::env::var("NO_PROXY")
         .ok()
         .filter(|v| !v.trim().is_empty())
-        .or_else(|| std::env::var("no_proxy").ok().filter(|v| !v.trim().is_empty()))
+        .or_else(|| {
+            std::env::var("no_proxy")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        })
     {
         values.insert("no_proxy".to_string(), json!(no_proxy));
     }
@@ -157,20 +164,34 @@ fn run_show(argv: &[String]) -> Result<()> {
 
     println!("{}", bold("Ace ID CLI Configuration"));
     for (key, value) in &values {
-        let src = sources
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or("env");
+        let src = sources.get(key).and_then(Value::as_str).unwrap_or("env");
         let rendered = match value {
             Value::String(s) => s.clone(),
             other => other.to_string(),
         };
-        println!("  {:<22} {} {}", dim(&format!("{key}:")), rendered, dim(&format!("({src})")));
+        println!(
+            "  {:<22} {} {}",
+            dim(&format!("{key}:")),
+            rendered,
+            dim(&format!("({src})"))
+        );
     }
     println!();
-    println!("  {:<22} {}", dim("config_dir:"), paths_obj["config_dir"].as_str().unwrap_or(""));
-    println!("  {:<22} {}", dim("tokens_file:"), paths_obj["tokens_file"].as_str().unwrap_or(""));
-    println!("  {:<22} {}", dim("update_cache:"), paths_obj["update_cache"].as_str().unwrap_or(""));
+    println!(
+        "  {:<22} {}",
+        dim("config_dir:"),
+        paths_obj["config_dir"].as_str().unwrap_or("")
+    );
+    println!(
+        "  {:<22} {}",
+        dim("tokens_file:"),
+        paths_obj["tokens_file"].as_str().unwrap_or("")
+    );
+    println!(
+        "  {:<22} {}",
+        dim("update_cache:"),
+        paths_obj["update_cache"].as_str().unwrap_or("")
+    );
     Ok(())
 }
 
@@ -219,12 +240,7 @@ fn run_validate(argv: &[String]) -> Result<()> {
     }
 
     if let Ok(raw) = std::env::var(SDK_INSTALL_TIMEOUT_ENV) {
-        if !raw.trim().is_empty()
-            && !raw
-                .trim()
-                .parse::<u64>()
-                .is_ok_and(|value| value > 0)
-        {
+        if !raw.trim().is_empty() && !raw.trim().parse::<u64>().is_ok_and(|value| value > 0) {
             errors.push(json!({
                 "key": SDK_INSTALL_TIMEOUT_ENV,
                 "message": "AIDC_SDK_INSTALL_TIMEOUT_MS must be a positive integer."
@@ -244,7 +260,14 @@ fn run_validate(argv: &[String]) -> Result<()> {
         }
     }
 
-    for proxy_key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+    for proxy_key in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
         if let Ok(raw) = std::env::var(proxy_key) {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
@@ -271,7 +294,11 @@ fn run_validate(argv: &[String]) -> Result<()> {
         let project_file = cwd.join(project_config::CONFIG_FILE);
         match project_config::read(&project_file, project_config::CONFIG_FILE) {
             Ok(Some(map)) => {
-                if !map.get("app_id").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+                if !map
+                    .get("app_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
                     warnings.push(json!({
                         "key": ".aid.json",
                         "message": ".aid.json is missing a valid app_id."
@@ -322,7 +349,7 @@ fn run_validate(argv: &[String]) -> Result<()> {
     if valid {
         Ok(())
     } else {
-        Err(AidError::silent("Configuration validation failed."))
+        Err(AidError::silent())
     }
 }
 

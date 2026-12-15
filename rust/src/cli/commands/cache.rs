@@ -138,10 +138,18 @@ fn run_status(argv: &[String]) -> Result<()> {
 
     println!("{}", bold("Ace ID CLI Cache"));
     println!("  {:<12} {}", dim("Directory:"), dir.display());
-    println!("  {:<12} {} ({} bytes)", dim("Entries:"), entries.len(), total_bytes);
+    println!(
+        "  {:<12} {} ({} bytes)",
+        dim("Entries:"),
+        entries.len(),
+        total_bytes
+    );
     for entry in &entries {
         let suffix = if entry.is_symlink { " [symlink]" } else { "" };
-        println!("    - {} ({}, {} bytes){suffix}", entry.name, entry.kind, entry.bytes);
+        println!(
+            "    - {} ({}, {} bytes){suffix}",
+            entry.name, entry.kind, entry.bytes
+        );
     }
     Ok(())
 }

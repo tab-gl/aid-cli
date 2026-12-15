@@ -86,7 +86,10 @@ pub fn range_compatibility(range: &str, version: &str) -> Option<bool> {
     let (expected, expected_pre) = parse_core(exact_raw)?;
     if expected_pre || actual_pre {
         return Some(
-            exact_raw.trim().strip_prefix('v').unwrap_or(exact_raw.trim())
+            exact_raw
+                .trim()
+                .strip_prefix('v')
+                .unwrap_or(exact_raw.trim())
                 == version.trim().strip_prefix('v').unwrap_or(version.trim()),
         );
     }

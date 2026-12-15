@@ -219,7 +219,10 @@ pub fn print_help() {
             "Inspect, validate, or locate CLI configuration",
         ),
         ("cache <status|clean>", "Inspect or clean CLI cache files"),
-        ("upgrade [--check]", "Check for or install a newer CLI release"),
+        (
+            "upgrade [--check]",
+            "Check for or install a newer CLI release",
+        ),
         (
             "completions <shell>",
             "Generate shell completions (bash, zsh, fish, powershell)",

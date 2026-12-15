@@ -321,8 +321,8 @@ pub fn check_network(ctx: &DoctorContext) -> Vec<CheckResult> {
     let timeout = config.request_timeout.min(PROBE_MAX_TIMEOUT);
     let discovery_url = format!("{}/.well-known/openid-configuration", config.issuer);
     let started = Instant::now();
-    let mut request = Request::new("GET", &discovery_url, timeout)
-        .header("accept", "application/json");
+    let mut request =
+        Request::new("GET", &discovery_url, timeout).header("accept", "application/json");
     request.body_limit = PROBE_BODY_LIMIT;
     let reachable_check = match request.send() {
         Ok(response) => {
@@ -359,7 +359,10 @@ pub fn check_network(ctx: &DoctorContext) -> Vec<CheckResult> {
             "network.issuer_reachability",
             Category::Network,
             "Issuer reachability",
-            format!("Timed out after {}s.", util::js_seconds(timeout.as_millis() as u64)),
+            format!(
+                "Timed out after {}s.",
+                util::js_seconds(timeout.as_millis() as u64)
+            ),
         )
         .with_remediation("Check connectivity, firewall/proxy settings, or increase AIDC_REQUEST_TIMEOUT_MS."),
         Err(HttpError::Redirect(_)) => CheckResult::fail(
@@ -523,7 +526,10 @@ pub fn check_updates(ctx: &DoctorContext) -> Vec<CheckResult> {
             Ok(Some(raw)) => match serde_json::from_str::<Cache>(&raw) {
                 Ok(parsed) => {
                     let checked_at = util::format_iso8601(parsed.checked_at_ms);
-                    let latest_label = parsed.latest.as_deref().unwrap_or("(none)");
+                    let latest_label = parsed
+                        .latest
+                        .clone()
+                        .unwrap_or_else(|| "(none)".to_string());
                     cached = Some(parsed);
                     CheckResult::pass(
                         "updates.cache",

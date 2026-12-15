@@ -264,7 +264,11 @@ pub fn failure(message: &str) {
 /// Warnings stay monochrome: a bold mark, not a third accent colour.
 pub fn warn(message: &str) {
     let safe = crate::util::sanitize_terminal_text(message, true);
-    eprintln!("{} {}", paint_stderr(STRONG, "!"), paint_stderr(FOREGROUND, &safe));
+    eprintln!(
+        "{} {}",
+        paint_stderr(STRONG, "!"),
+        paint_stderr(FOREGROUND, &safe)
+    );
 }
 
 pub fn info(message: &str) {

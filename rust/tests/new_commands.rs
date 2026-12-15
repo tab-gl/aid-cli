@@ -41,7 +41,10 @@ fn config_show_redacts_proxy_credentials_and_validate_catches_errors() {
         &["config", "show", "--json"],
         &[
             ("AIDC_PORT", "8123"),
-            ("HTTPS_PROXY", "http://alice:super-secret-pw@proxy.example:8080"),
+            (
+                "HTTPS_PROXY",
+                "http://alice:super-secret-pw@proxy.example:8080",
+            ),
         ],
     );
     assert!(out.status.success(), "stderr: {}", stderr_of(&out));
@@ -87,7 +90,11 @@ fn cache_clean_removes_cache_and_tmp_but_preserves_tokens() {
     let env = Env::new("cache");
     env.seed_tokens("keep-this-token", 3_600_000, Some("keep-refresh"));
     let aidc = env.config_home.join("aidc");
-    std::fs::write(aidc.join("update-check.json"), r#"{"checked_at_ms":1,"latest":"2.0.2"}"#).unwrap();
+    std::fs::write(
+        aidc.join("update-check.json"),
+        r#"{"checked_at_ms":1,"latest":"2.0.2"}"#,
+    )
+    .unwrap();
     std::fs::write(aidc.join("leftover.tmp"), "scratch").unwrap();
     std::fs::write(aidc.join("tokens.json.lock"), "{}").unwrap();
     env.write(".aid.json", r#"{"app_id":"a1"}"#);

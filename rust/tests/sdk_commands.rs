@@ -7,8 +7,7 @@ use support::{stderr_of, stdout_of, Env, MockServer, Route};
 
 fn parse_json(output: &std::process::Output) -> Value {
     let text = stdout_of(output);
-    serde_json::from_str(&text)
-        .unwrap_or_else(|err| panic!("expected JSON, got {text:?} ({err})"))
+    serde_json::from_str(&text).unwrap_or_else(|err| panic!("expected JSON, got {text:?} ({err})"))
 }
 
 #[test]

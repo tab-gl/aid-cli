@@ -28,7 +28,10 @@ fn refuse_symlink(path: &Path, kind: &str) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => Err(AidError::with_kind(
             ErrorKind::InvalidFileType,
-            format!("Refusing to operate on symlinked {kind}: {}", path.display()),
+            format!(
+                "Refusing to operate on symlinked {kind}: {}",
+                path.display()
+            ),
         )),
         Ok(_) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -447,7 +450,10 @@ mod tests {
         let file = dir.join("big.json");
         fs::write(&file, vec![b'a'; 128]).unwrap();
         assert!(read_to_string_bounded(&file, 64).is_err());
-        assert_eq!(read_to_string_bounded(&file, 128).unwrap().unwrap().len(), 128);
+        assert_eq!(
+            read_to_string_bounded(&file, 128).unwrap().unwrap().len(),
+            128
+        );
         fs::remove_dir_all(&dir).ok();
     }
 

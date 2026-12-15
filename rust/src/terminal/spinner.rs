@@ -22,8 +22,8 @@ pub struct Spinner {
 
 impl Spinner {
     pub fn start(message: &str) -> Self {
-        let enabled = !crate::terminal::output::env_disables_color()
-            && std::io::stderr().is_terminal();
+        let enabled =
+            !crate::terminal::output::env_disables_color() && std::io::stderr().is_terminal();
         let message = Arc::new(Mutex::new(message.to_string()));
         let stop = Arc::new(AtomicBool::new(false));
 

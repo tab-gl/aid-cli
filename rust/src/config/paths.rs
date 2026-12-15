@@ -9,7 +9,7 @@ use crate::error::{AidError, Result};
 
 /// Best-effort home directory lookup.
 pub fn home_dir() -> Option<PathBuf> {
-    home_dir_from(|key| std::env::var_os(key).map(PathBuf::from))
+    home_dir_from(&|key| std::env::var_os(key).map(PathBuf::from))
 }
 
 fn home_dir_from(lookup: &impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {

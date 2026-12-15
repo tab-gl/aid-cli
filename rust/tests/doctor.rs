@@ -63,10 +63,7 @@ fn doctor_never_leaks_tokens_or_proxy_credentials_even_in_verbose_json() {
     let proxy = format!("http://alice:{secret_proxy_pw}@proxy.example.com:8080");
     let output = env.run(
         &["doctor", "--offline", "--verbose", "--json"],
-        &[
-            ("HTTPS_PROXY", &proxy),
-            ("AIDC_CUSTOM_SECRET", secret_env),
-        ],
+        &[("HTTPS_PROXY", &proxy), ("AIDC_CUSTOM_SECRET", secret_env)],
     );
     let combined = format!("{}\n{}", stdout_of(&output), stderr_of(&output));
     for forbidden in [secret_access, secret_refresh, secret_proxy_pw, secret_env] {
@@ -107,7 +104,10 @@ fn doctor_check_filter_and_unknown_category() {
 fn doctor_exits_nonzero_on_errors_without_extra_failure_line_and_leaves_files_intact() {
     let env = Env::new("doctor-fail");
     env.write(".aid.json", "{ broken json");
-    let output = env.run(&["doctor", "--offline", "--json", "--check", "project"], &[]);
+    let output = env.run(
+        &["doctor", "--offline", "--json", "--check", "project"],
+        &[],
+    );
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr_of(&output).trim().is_empty());
 
@@ -139,7 +139,10 @@ fn doctor_fix_removes_stale_temp_files_and_corrupt_cache_only() {
             .permissions()
             .mode()
             & 0o777;
-        assert_eq!(mode, 0o644, "doctor without --fix must not chmod tokens.json");
+        assert_eq!(
+            mode, 0o644,
+            "doctor without --fix must not chmod tokens.json"
+        );
     }
 
     let output = env.run(
@@ -208,7 +211,10 @@ fn doctor_online_probes_issuer_and_does_not_clear_tokens_on_401() {
         .iter()
         .find(|c| c["id"] == "network.issuer_reachability")
         .unwrap();
-    let api = checks.iter().find(|c| c["id"] == "network.api_session").unwrap();
+    let api = checks
+        .iter()
+        .find(|c| c["id"] == "network.api_session")
+        .unwrap();
     assert_eq!(reach["status"], "pass");
     assert_eq!(api["status"], "fail");
 }

@@ -682,9 +682,7 @@ fn inspect_existing_setup(config: &Config, root: &Path, config_path: &Path) -> R
                     }
                     Err(err) => {
                         println!("  {}  Android artifact: unreadable", dim("SDK VERSION"));
-                        issues.push(format!(
-                            "Could not read the Android SDK artifact: {err}"
-                        ));
+                        issues.push(format!("Could not read the Android SDK artifact: {err}"));
                     }
                     Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
                         println!("  {}  Android artifact: invalid type", dim("SDK VERSION"));
@@ -695,10 +693,7 @@ fn inspect_existing_setup(config: &Config, root: &Path, config_path: &Path) -> R
                     }
                     Ok(_) => match verify_android_artifact(&resolved) {
                         Ok(true) => {
-                            println!(
-                                "  {}  Android artifact: 1.1 (verified)",
-                                dim("SDK VERSION")
-                            );
+                            println!("  {}  Android artifact: 1.1 (verified)", dim("SDK VERSION"));
                         }
                         Ok(false) => {
                             println!(
@@ -712,9 +707,7 @@ fn inspect_existing_setup(config: &Config, root: &Path, config_path: &Path) -> R
                         }
                         Err(err) => {
                             println!("  {}  Android artifact: unreadable", dim("SDK VERSION"));
-                            issues.push(format!(
-                                "Could not read the Android SDK artifact: {err}"
-                            ));
+                            issues.push(format!("Could not read the Android SDK artifact: {err}"));
                         }
                     },
                 },

@@ -54,6 +54,8 @@ jobs:
           workspaces: rust
 
       - name: Check formatting
+        id: fmt
+        continue-on-error: true
         run: python3 ../.github/scripts/run_annotated.py "cargo fmt" -- cargo fmt --check
 
       - name: Lint
@@ -61,6 +63,10 @@ jobs:
 
       - name: Test
         run: python3 ../.github/scripts/run_annotated.py "cargo test" -- cargo test --all-features --locked
+
+      - name: Enforce formatting
+        if: steps.fmt.outcome != 'success'
+        run: exit 1
 
       - name: Build release binary
         run: python3 ../.github/scripts/run_annotated.py "cargo build --release" -- cargo build --release --locked

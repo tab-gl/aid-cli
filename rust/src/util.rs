@@ -248,7 +248,10 @@ pub fn detect_install_source(exe: Option<&std::path::Path>) -> &'static str {
     let Some(exe) = exe else {
         return "unknown";
     };
-    let lower = exe.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let lower = exe
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
     if lower.contains("/node_modules/")
         && (lower.contains("/@tab-gl/aid-cli/") || lower.contains("/ace-id-cli/"))
     {
@@ -370,7 +373,9 @@ mod tests {
             "cargo"
         );
         assert_eq!(
-            detect_install_source(Some(Path::new("/opt/homebrew/Cellar/aid-cli/2.1.0/bin/aid"))),
+            detect_install_source(Some(Path::new(
+                "/opt/homebrew/Cellar/aid-cli/2.1.0/bin/aid"
+            ))),
             "homebrew"
         );
         assert_eq!(

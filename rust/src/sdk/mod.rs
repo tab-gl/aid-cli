@@ -102,10 +102,11 @@ pub fn inspect_status(root: &Path) -> Result<SdkStatus> {
                 .and_then(|map| map.get("sdk_path"))
                 .and_then(|v| v.as_str())
                 .map(str::to_string)
-                .unwrap_or_else(|| {
-                    format!("libs/{}", install::ANDROID_SDK_ASSET)
-                });
-            let (artifact_verified, installed_version) = match paths::ensure_within(root, Path::new(&rel_path)) {
+                .unwrap_or_else(|| format!("libs/{}", install::ANDROID_SDK_ASSET));
+            let (artifact_verified, installed_version) = match paths::ensure_within(
+                root,
+                Path::new(&rel_path),
+            ) {
                 Err(_) => {
                     issues.push(format!(
                         "Configured sdk_path `{rel_path}` escapes the project directory."

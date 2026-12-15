@@ -71,7 +71,10 @@ pub fn parse_version_with_prerelease(raw: &str) -> Option<(u64, u64, u64, bool)>
 /// Whether stable `latest` is strictly newer than `current` (which may be a
 /// prerelease such as `2.1.0-rc.1`). Pre-release `latest` tags are never newer.
 pub fn is_newer(latest: &str, current: &str) -> bool {
-    match (parse_version(latest), parse_version_with_prerelease(current)) {
+    match (
+        parse_version(latest),
+        parse_version_with_prerelease(current),
+    ) {
         (Some(latest), Some((maj, min, pat, is_pre))) => {
             latest > (maj, min, pat) || (latest == (maj, min, pat) && is_pre)
         }
