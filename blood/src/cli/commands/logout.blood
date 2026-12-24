@@ -1,0 +1,21 @@
+// cli/commands/logout.blood — delete the stored session.
+// Faithful port of rust/src/cli/commands/logout.rs. `token::clear()` is a
+// local operation (flock + unlink); no TLS, no randomness, no secure storage —
+// offline-safe per the PHASE0 decision rule.
+
+use terminal.success
+
+const USAGE: String = "Usage: aid logout"
+
+fn run(args: []String) -> Result<Unit, AidError> {
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        sys.io.println(USAGE)
+        return Ok(())
+    }
+    if !args.is_empty() {
+        return Err(new_error(USAGE))
+    }
+    token_inspect.clear()?
+    success("Signed out. Local tokens deleted.")
+    Ok(())
+}

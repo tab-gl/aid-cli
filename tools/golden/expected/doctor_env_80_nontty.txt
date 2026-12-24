@@ -1,0 +1,14 @@
+# exit=0
+
+DOCTOR
+
+  Offline mode: network checks are skipped.
+
+  ENVIRONMENT
+    ✓ Platform & terminal  linux/x86_64 (x86_64-unknown-linux-gnu)
+    ! Browser launcher  No browser launcher found (headless environment).
+        Fix: Set BROWSER or copy the authorize URL printed by `aid login`.
+    ✓ Environment variables  No AIDC_* or proxy environment overrides are set.
+
+  SUMMARY 2 passed, 1 warning(s), 0 failed, 0 skipped (3 total)
+

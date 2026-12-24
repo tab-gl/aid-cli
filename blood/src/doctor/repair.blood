@@ -1,0 +1,263 @@
+// doctor/repair.blood — explicitly registered, safe, reversible local repairs
+// for `aid doctor --fix`. Faithful port of rust/src/doctor/repair.rs.
+//
+// Safety guarantees:
+// * Every repair refuses symlinks.
+// * No repair deletes `tokens.json`, `tokens.json.lock`, or `.aid.json`.
+// * No repair resets authentication, modifies remote state, or touches the network.
+
+use doctor.{DoctorContext, PlannedRepair, RepairResult}
+
+pub const FIX_TOKEN_PERMISSIONS: String = "auth.fix_token_permissions"
+pub const FIX_LOCK_PERMISSIONS: String = "auth.fix_lock_permissions"
+pub const FIX_CONFIG_DIR_PERMISSIONS: String = "filesystem.fix_config_dir_permissions"
+pub const FIX_PROJECT_CONFIG_PERMISSIONS: String = "filesystem.fix_project_config_permissions"
+pub const CLEAN_STALE_TEMP_FILES: String = "filesystem.clean_stale_temp_files"
+pub const CLEAR_CORRUPT_UPDATE_CACHE: String = "updates.clear_corrupt_cache"
+
+/// Describe what applying `repair_id` would change without modifying any files.
+pub fn plan(ctx: DoctorContext, repair_id: String, check_id: String) -> PlannedRepair {
+    let target: String
+    let action: String
+    let summary: String
+    if repair_id == FIX_TOKEN_PERMISSIONS {
+        match ctx.tokens_file() {
+            some path => {
+                target = path
+                action = "chmod 0600"
+                summary = "Restrict token file permissions on " + path + " to 0600."
+            }
+            none => {
+                target = "(unavailable)"
+                action = "chmod 0600"
+                summary = "Restrict token file permissions (config dir unavailable)."
+            }
+        }
+    } else if repair_id == FIX_LOCK_PERMISSIONS {
+        match ctx.tokens_file() {
+            some path => {
+                let lock = token_inspect.lock_path_for(path)
+                target = lock
+                action = "chmod 0600"
+                summary = "Restrict session lock permissions on " + lock + " to 0600."
+            }
+            none => {
+                target = "(unavailable)"
+                action = "chmod 0600"
+                summary = "Restrict session lock permissions (config dir unavailable)."
+            }
+        }
+    } else if repair_id == FIX_CONFIG_DIR_PERMISSIONS {
+        match ctx.config_dir {
+            ok dir => {
+                target = dir
+                action = "chmod 0700"
+                summary = "Restrict configuration directory permissions on " + dir + " to 0700."
+            }
+            err e => {
+                target = "(unavailable)"
+                action = "chmod 0700"
+                summary = "Restrict configuration directory permissions (" + e + ")."
+            }
+        }
+    } else if repair_id == FIX_PROJECT_CONFIG_PERMISSIONS {
+        let path = ctx.cwd + "/" + project.CONFIG_FILE
+        target = path
+        action = "chmod 0600"
+        summary = "Restrict " + project.CONFIG_FILE + " permissions on " + path + " to 0600."
+    } else if repair_id == CLEAN_STALE_TEMP_FILES {
+        match ctx.config_dir {
+            ok dir => {
+                let names = list_temp_files(dir)
+                let detail = if names.is_empty() {
+                    "No regular *.tmp files to remove."
+                } else {
+                    "Delete " + names.len().to_string() + " leftover *.tmp file(s): " + names.join(", ")
+                }
+                target = dir
+                action = "delete"
+                summary = detail
+            }
+            err e => {
+                target = "(unavailable)"
+                action = "delete"
+                summary = "Delete leftover *.tmp files (" + e + ")."
+            }
+        }
+    } else if repair_id == CLEAR_CORRUPT_UPDATE_CACHE {
+        match ctx.update_cache_file() {
+            some path => {
+                target = path
+                action = "delete"
+                summary = "Delete corrupt update cache file " + path + "."
+            }
+            none => {
+                target = "(unavailable)"
+                action = "delete"
+                summary = "Delete corrupt update cache file (config dir unavailable)."
+            }
+        }
+    } else {
+        target = "(none)"
+        action = "none"
+        summary = "No safe repair registered for `" + repair_id + "`."
+    }
+    PlannedRepair{ repair_id, check_id, target, action, summary }
+}
+
+fn list_temp_files(dir: String) -> []String {
+    let meta = match sys.fs.symlink_metadata(dir) {
+        ok m => m,
+        err _ => return [],
+    }
+    if meta.is_symlink || !meta.is_dir {
+        return []
+    }
+    let entries = match sys.fs.list_dir(dir) {
+        ok items => items,
+        err _ => return [],
+    }
+    let mut names: []String = []
+    for name in entries {
+        if !name.ends_with(".tmp") { continue }
+        match sys.fs.symlink_metadata(dir + "/" + name) {
+            ok file_meta if !file_meta.is_symlink && file_meta.is_file => names.push(name),
+            _ => {}
+        }
+    }
+    names.sort()
+    names
+}
+
+pub fn apply(ctx: DoctorContext, repair_id: String, check_id: String) -> RepairResult {
+    let outcome = if repair_id == FIX_TOKEN_PERMISSIONS {
+        match ctx.tokens_file() {
+            some path => restrict_file(path, storage.PRIVATE_FILE_MODE, "token file"),
+            none => Err("Configuration directory is unavailable."),
+        }
+    } else if repair_id == FIX_LOCK_PERMISSIONS {
+        match ctx.tokens_file() {
+            some path => restrict_file(token_inspect.lock_path_for(path), storage.PRIVATE_FILE_MODE, "session lock file"),
+            none => Err("Configuration directory is unavailable."),
+        }
+    } else if repair_id == FIX_CONFIG_DIR_PERMISSIONS {
+        match ctx.config_dir {
+            ok dir => restrict_dir(dir, storage.PRIVATE_DIR_MODE),
+            err e => Err(e),
+        }
+    } else if repair_id == FIX_PROJECT_CONFIG_PERMISSIONS {
+        restrict_file(ctx.cwd + "/" + project.CONFIG_FILE, storage.PRIVATE_FILE_MODE, project.CONFIG_FILE)
+    } else if repair_id == CLEAN_STALE_TEMP_FILES {
+        match ctx.config_dir {
+            ok dir => clean_temp_files(dir),
+            err e => Err(e),
+        }
+    } else if repair_id == CLEAR_CORRUPT_UPDATE_CACHE {
+        match ctx.update_cache_file() {
+            some path => clear_corrupt_cache(path),
+            none => Err("Configuration directory is unavailable."),
+        }
+    } else {
+        Err("No safe repair registered for `" + repair_id + "`.")
+    }
+
+    match outcome {
+        ok message => RepairResult{ repair_id, check_id, applied: true, message },
+        err message => RepairResult{ repair_id, check_id, applied: false, message },
+    }
+}
+
+fn restrict_file(path: String, mode: Int, label: String) -> Result<String, String> {
+    let meta = match sys.fs.symlink_metadata(path) {
+        ok m => m,
+        err e => return Err("Could not inspect " + label + ": " + e),
+    }
+    if meta.is_symlink || !meta.is_file {
+        return Err("Refusing to change permissions on non-regular " + label + ".")
+    }
+    match sys.fs.set_mode(path, mode) {
+        ok _ => Ok("Restricted " + label + " permissions to " + util.format_mode_octal(mode) + "."),
+        err e => Err("Could not restrict " + label + " permissions: " + e),
+    }
+}
+
+fn restrict_dir(dir: String, mode: Int) -> Result<String, String> {
+    let meta = match sys.fs.symlink_metadata(dir) {
+        ok m => m,
+        err e => return Err("Could not inspect configuration directory: " + e),
+    }
+    if meta.is_symlink || !meta.is_dir {
+        return Err("Refusing to change permissions on a non-directory configuration path.")
+    }
+    match sys.fs.set_mode(dir, mode) {
+        ok _ => Ok("Restricted configuration directory permissions to " + util.format_mode_octal(mode) + "."),
+        err e => Err("Could not restrict configuration directory permissions: " + e),
+    }
+}
+
+/// Remove regular, non-symlink `*.tmp` files in `dir`. Returns removed names.
+pub fn remove_temp_files(dir: String) -> Result<[]String, String> {
+    let meta = match sys.fs.symlink_metadata(dir) {
+        ok m => m,
+        err e if sys.fs.is_not_found(e) => return Ok([]),
+        err e => return Err("Could not inspect configuration directory: " + e),
+    }
+    if meta.is_symlink || !meta.is_dir {
+        return Err("Refusing to scan a symlinked configuration directory.")
+    }
+    let entries = match sys.fs.list_dir(dir) {
+        ok items => items,
+        err e => return Err("Could not list configuration directory: " + e),
+    }
+    let mut removed: []String = []
+    for name in entries {
+        if !name.ends_with(".tmp") { continue }
+        let path = dir + "/" + name
+        match sys.fs.symlink_metadata(path) {
+            ok file_meta if !file_meta.is_symlink && file_meta.is_file => {}
+            _ => continue,
+        }
+        if sys.fs.remove_file(path).is_ok() {
+            removed.push(name)
+        }
+    }
+    removed.sort()
+    Ok(removed)
+}
+
+fn clean_temp_files(dir: String) -> Result<String, String> {
+    let removed = remove_temp_files(dir)?
+    if removed.is_empty() {
+        Ok("No leftover temporary files needed removal.")
+    } else {
+        Ok("Removed " + removed.len().to_string()
+            + " leftover temporary file(s) from the configuration directory.")
+    }
+}
+
+fn clear_corrupt_cache(path: String) -> Result<String, String> {
+    let meta = match sys.fs.symlink_metadata(path) {
+        ok m => m,
+        err e => return Err("Could not inspect update cache: " + e),
+    }
+    if meta.is_symlink || !meta.is_file {
+        return Err("Refusing to remove a non-regular update cache path.")
+    }
+    // Only delete if it is genuinely unreadable or invalid JSON.
+    // RECONCILE: Rust validates against the full update::Cache shape.
+    let is_valid = match storage.read_to_string_checked(path) {
+        ok some(raw) => match std.json.parse(raw) {
+            ok v if std.json.is_object(v)
+                && std.json.object_get(std.json.as_object(v), "checked_at_ms") != none => true,
+            _ => false,
+        },
+        _ => false,
+    }
+    if is_valid {
+        return Err("Update cache is valid; leaving it untouched.")
+    }
+    match sys.fs.remove_file(path) {
+        ok _ => Ok("Removed corrupt update cache (it will regenerate automatically)."),
+        err e => Err("Could not remove update cache: " + e),
+    }
+}

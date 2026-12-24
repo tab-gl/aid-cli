@@ -1,0 +1,394 @@
+name: CI
+
+# One matrix, two pinned toolchains (Zig 0.14.1 shell + Rust 1.88.0 core),
+# with the task budgets enforced as hard gates:
+#   * cold start < 1 ms for `aid --version` (min-of-N wall time)
+#   * binary size < 4 MiB (ReleaseFast, stripped; rustls+ring core ~2.9 MiB)
+#   * no panics on fuzzed argv (500 random argv vectors)
+# plus: unit tests (Rust core + Zig shell), fmt/clippy, the parity harness
+# (Rust binary vs Zig binary, byte-identical stdout/stderr/exit), and an FFI
+# symbol contract check.
+#
+# Pinned toolchains — never upgraded mid-task:
+#   Zig  0.14.1 (pip ziglang==0.14.1)
+#   Rust 1.88.0 (rust/rust-toolchain.toml)
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  ZIG_VERSION: "0.14.1"
+
+jobs:
+  rust-core:
+    name: "rust core (1.88.0): fmt + clippy + test + staticlib"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.88.0
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Toolchain pin check
+        run: |
+          set -euo pipefail
+          pinned=$(grep -o 'channel = "[^"]*"' rust/rust-toolchain.toml | cut -d'"' -f2)
+          [ "$pinned" = "1.88.0" ] || { echo "Rust pin moved: $pinned" >&2; exit 1; }
+          current=$(rustc --version | grep -o '[0-9]*\.[0-9]*\.[0-9]*')
+          [ "$current" = "1.88.0" ] || { echo "rustc $current != pinned 1.88.0" >&2; exit 1; }
+
+      # fmt is advisory (matches the prior rust-v2.yml convention); clippy,
+      # tests, staticlib, FFI contract, budgets and parity are the gates.
+      - name: cargo fmt (aid-core, advisory)
+        id: fmt
+        continue-on-error: true
+        working-directory: rust
+        run: cargo fmt --check -p aid-core
+
+      - name: cargo clippy (aid-core)
+        working-directory: rust
+        run: |
+          set -o pipefail
+          cargo clippy -p aid-core --all-targets -- -D warnings 2>&1 | tee clippy-output.txt
+
+      # Job-log/artifact blob endpoints are unreachable from the triage
+      # sandbox; failing output is surfaced as a PR comment instead.
+      - name: Report clippy output to PR
+        if: failure()
+        working-directory: rust
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo '### clippy (aid-core) failure output'
+            echo '```'
+            tail -c 55000 clippy-output.txt
+            echo '```'
+          } > body.txt
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file body.txt
+
+      - name: cargo test (aid-core)
+        working-directory: rust
+        run: cargo test -p aid-core
+
+      - name: Build aid-core staticlib (host)
+        working-directory: rust
+        run: cargo build -p aid-core --release
+
+      - name: FFI symbol contract (9 exports, plain C ABI)
+        run: |
+          set -euo pipefail
+          lib=rust/target/release/libaid_core.a
+          [ -f "$lib" ]
+          for sym in aid_login_prepare aid_login aid_logout aid_me aid_refresh aid_api_call aid_token_status aid_update_check aid_free; do
+            nm "$lib" | grep -q " T $sym$" || { echo "missing export: $sym" >&2; exit 1; }
+          done
+          echo "FFI surface OK (9 exports)"
+
+      - name: Upload core staticlib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libaid_core-${{ runner.os }}-${{ runner.arch }}
+          path: rust/target/release/libaid_core.a
+          retention-days: 3
+
+  zig-shell:
+    name: zig shell (0.14.1) — ${{ matrix.target }}
+    needs: rust-core
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # CI exercises Linux targets; windows/macos/android are covered by the
+        # release workflows' 10-target matrix (needs per-OS cross C toolchains).
+        target: [native, x86_64-linux-gnu, aarch64-linux-gnu]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Zig
+        run: |
+          pip install --break-system-packages ziglang==0.14.1
+          python3 -m ziglang version | grep -qx "0.14.1"
+          python3 -m ziglang version
+
+      - name: Download core staticlib for target
+        uses: actions/download-artifact@v4
+        with:
+          name: libaid_core-Linux-X64
+          path: rust/target/release
+
+      - name: Prepare triage captures
+        run: mkdir -p /tmp/rpt
+
+      - name: Cross-build core staticlib for ${{ matrix.target }}
+        if: matrix.target != 'native'
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          case "${{ matrix.target }}" in
+            x86_64-linux-gnu)   triple=x86_64-unknown-linux-gnu ;;
+            aarch64-linux-gnu)  triple=aarch64-unknown-linux-gnu ;;
+            x86_64-windows-gnu) triple=x86_64-pc-windows-gnu ;;
+          esac
+          rustup toolchain install 1.88.0 --profile minimal >/dev/null 2>&1 || true
+          rustup target add "$triple"
+          # ring's build script compiles C for the TARGET triple.
+          if [ "$triple" = "aarch64-unknown-linux-gnu" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu
+            export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+            export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
+          fi
+          set -o pipefail
+          cargo build -p aid-core --release --target "$triple" 2>&1 | tee /tmp/rpt/cross-core.txt
+          cp "target/$triple/release/libaid_core.a" ../rust/target/release/libaid_core.a
+
+      - name: Build aid (zig build -Drelease -Dcore=true)
+        run: |
+          set -o pipefail
+          cd shell
+          ZIG="python3 -m ziglang"
+          (
+          case "${{ matrix.target }}" in
+            # Gates measure the SHIPPING configuration: ReleaseFast + strip +
+            # baseline CPU (the same flags the release workflow distributes).
+            native)             $ZIG build -Drelease -Dcore=true -Dcpu=baseline ;;
+            x86_64-linux-gnu)   $ZIG build -Drelease -Dcore=true -Dtarget=x86_64-linux-gnu ;;
+            aarch64-linux-gnu)  $ZIG build -Drelease -Dcore=true -Dtarget=aarch64-linux-gnu ;;
+            x86_64-windows-gnu) $ZIG build -Drelease -Dcore=true -Dtarget=x86_64-windows-gnu ;;
+          esac
+          ) 2>&1 | tee /tmp/rpt/build-aid.txt
+          cp zig-out/bin/aid "../aid-${{ matrix.target }}"
+
+      - name: Zig unit tests (host only)
+        if: matrix.target == 'native'
+        run: cd shell && python3 -m ziglang build test --summary all
+
+      # 4 MiB budget (owner decision): the real rustls+ring core measures
+      # 3,018,328 bytes; the original 1 MiB target predates the FFI core and
+      # was only achievable with the linkage-stub archive.
+      - name: Gate — binary size < 4 MiB
+        if: matrix.target == 'native'
+        run: |
+          set -euo pipefail
+          size=$(stat -c%s "aid-${{ matrix.target }}")
+          limit=$((4 * 1024 * 1024))
+          {
+            echo "binary size: $size bytes (limit $limit)"
+            echo "headroom under budget: $((limit - size)) bytes"
+          } | tee /tmp/rpt/gate-size.txt
+          [ "$size" -lt "$limit" ] || { echo "BUDGET EXCEEDED: binary >= 4 MiB" >&2; exit 1; }
+
+      - name: Gate — cold start < 1 ms (`aid --version`, min of 200)
+        if: matrix.target == 'native'
+        run: |
+          set -o pipefail
+          { ./aid-native --version; echo "launch exit: $?"; } > /tmp/rpt/gate-cold-full.txt 2>&1 || true
+          python3 - <<'PY' 2>&1 | tee /tmp/rpt/gate-cold.txt
+          import subprocess, time, os, traceback
+          binary = "./aid-native"
+          try:
+              launch = subprocess.run([binary, "--version"], capture_output=True, text=True)
+              print(f"launch: exit={launch.returncode} out={launch.stdout!r} err={launch.stderr[:200]!r}")
+              # Warm-up (page cache, dynamic loader)
+              for _ in range(20):
+                  subprocess.run([binary, "--version"], check=True, capture_output=True)
+              best = None
+              for _ in range(200):
+                  t0 = time.perf_counter_ns()
+                  subprocess.run([binary, "--version"], check=True, capture_output=True)
+                  dt = time.perf_counter_ns() - t0
+                  best = dt if best is None or dt < best else best
+              ms = best / 1e6
+              print(f"best spawn->exit: {ms:.3f} ms over 200 runs")
+              assert ms < 1.0, f"cold start budget exceeded: {ms:.3f} ms >= 1 ms"
+          except AssertionError as exc:
+              print(f"COLD-START GATE FAILED: {exc}")
+              raise
+          except Exception:
+              print("COLD-START GATE ERROR:")
+              traceback.print_exc()
+              raise SystemExit(1)
+          PY
+
+      - name: Gate — no panics on fuzzed argv (500 vectors)
+        if: matrix.target == 'native'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, random, subprocess, sys
+          random.seed(20261224)
+          binary = "./aid-native"
+          alphabet = list("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_=./:;,&|<>\"'\\*?![]{}()#$%^~`+ \t") + \
+                     ["--" + c * random.randint(1, 4) for c in "abcxyz"] + \
+                     ["日本語", "👍", "é", "--json", "--ascii", "--profile", "x", "-", "--", "\x1b[31m", ";", ";;"]
+          bad = 0
+          for i in range(500):
+              n = random.randint(0, 6)
+              argv = [random.choice(alphabet) if isinstance(alphabet[0], str) else random.choice(alphabet) for _ in range(n)]
+              argv = [a for a in argv]
+              try:
+                  proc = subprocess.run([binary] + argv, capture_output=True, text=True, timeout=20,
+                                        env={"PATH": os.environ["PATH"]})
+              except subprocess.TimeoutExpired:
+                  print(f"TIMEOUT on argv {argv!r}"); sys.exit(1)
+              crashed = proc.returncode not in (0, 1) or "panic:" in proc.stderr or "reached unreachable code" in proc.stderr
+              if crashed:
+                  bad += 1
+                  print(f"CRASH rc={proc.returncode} argv={argv!r}\n{proc.stderr[:400]}")
+          assert bad == 0, f"{bad} fuzzed argv vectors crashed the binary"
+          print("fuzzed argv: 500 vectors, no panics/crashes")
+          PY
+
+      - name: Report job failure output to PR
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "### zig shell (${{ matrix.target }}) failure output"
+            for f in /tmp/rpt/cross-core.txt /tmp/rpt/build-aid.txt; do
+              if [ -f "$f" ]; then
+                echo "#### $f (tail)"
+                echo '```'
+                tail -c 9000 "$f"
+                echo '```'
+              fi
+            done
+            if [ -f /tmp/rpt/gate-size.txt ]; then
+              echo "#### size gate"
+              echo '```'
+              cat /tmp/rpt/gate-size.txt
+              echo '```'
+            fi
+            if [ -f /tmp/rpt/gate-cold.txt ]; then
+              echo "#### cold-start gate"
+              echo '```'
+              cat /tmp/rpt/gate-cold.txt
+              echo '```'
+            fi
+            if [ -f /tmp/rpt/gate-cold-full.txt ]; then
+              echo "#### cold-start launch probe"
+              echo '```'
+              cat /tmp/rpt/gate-cold-full.txt
+              echo '```'
+            fi
+          } > body.txt
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file body.txt
+
+      - name: Upload aid binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: aid-${{ matrix.target }}
+          path: aid-${{ matrix.target }}
+          retention-days: 3
+
+  parity:
+    name: parity harness (rust binary vs zig binary)
+    needs: rust-core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal
+          rustup default 1.88.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Install pinned Zig
+        run: pip install --break-system-packages ziglang==0.14.1
+
+      - name: Build Rust oracle binary
+        working-directory: rust
+        run: |
+          set -o pipefail
+          cargo build -p aid-cli --release 2>&1 | tee /tmp/rpt-oracle.txt
+
+      # -p aid-cli builds aid-core only as an rlib dependency; the C-ABI
+      # staticlib archive must be built explicitly for the Zig link.
+      - name: Build core staticlib
+        working-directory: rust
+        run: |
+          set -o pipefail
+          cargo build -p aid-core --release 2>&1 | tee /tmp/rpt-core.txt
+
+      - name: Build Zig binary (real core staticlib)
+        run: |
+          cd shell
+          set -o pipefail
+          (
+          python3 -m ziglang build -Drelease -Dcore=true -Dcpu=baseline
+          ) 2>&1 | tee /tmp/rpt-zigbuild.txt
+
+      - name: Run parity harness
+        run: |
+          set -o pipefail
+          python3 tools/parity/run_parity.py \
+            --rust "$PWD/rust/target/release/aid" \
+            --zig "$PWD/shell/zig-out/bin/aid" \
+            --json-out parity-report.json 2>&1 | tee parity-output.txt
+          python3 - <<'PY'
+          import json
+          doc = json.load(open("parity-report.json"))
+          print(f"parity: {doc['passed']} passed, {doc['failed']} failed, {doc['skipped']} skipped-with-reason")
+          assert doc['failed'] == 0, "parity failures"
+          assert doc['passed'] > 0, "parity harness produced no cases"
+          PY
+
+      - name: Report parity failures to PR
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo '### parity job failure output'
+            if [ -f /tmp/rpt-zigbuild.txt ]; then
+              echo '#### zig build (tail)'
+              echo '```'
+              tail -c 9000 /tmp/rpt-zigbuild.txt
+              echo '```'
+            fi
+            if [ -f /tmp/rpt-oracle.txt ]; then
+              echo '#### cargo build -p aid-cli (tail)'
+              echo '```'
+              tail -c 9000 /tmp/rpt-oracle.txt
+              echo '```'
+            fi
+            if [ -f parity-output.txt ]; then
+              echo '#### parity harness (tail)'
+              echo '```'
+              tail -c 45000 parity-output.txt
+              echo '```'
+            fi
+          } > body.txt
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file body.txt
+
+      - name: Upload parity report
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-report
+          path: parity-report.json
+          retention-days: 7

@@ -23,3 +23,9 @@ rust/Cargo.lock.bak
 
 __pycache__/
 *.pyc
+
+# Zig build artifacts
+shell/.zig-cache/
+shell/zig-out/
+zig-cache/
+zig-out/

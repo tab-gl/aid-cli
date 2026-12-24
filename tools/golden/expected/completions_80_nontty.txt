@@ -1,0 +1,134 @@
+# exit=0
+_aid_completions() {
+  local cur prev cmd sub
+  cur="${COMP_WORDS[COMP_CWORD]}"
+  prev="${COMP_WORDS[COMP_CWORD-1]}"
+  cmd="${COMP_WORDS[1]}"
+  sub="${COMP_WORDS[2]}"
+
+  local globals="--quiet -q --verbose --no-interactive --ascii --screen-reader --profile --help -h --version -v"
+  local commands="setup init login logout whoami test-auth doctor network project apps app clients link sync sdk config cache upgrade migrate completions menu search examples suggest version help"
+
+  if [[ "${prev}" == "--profile" ]]; then
+    COMPREPLY=( $(compgen -W "$(aid suggest config profile use "${cur}" 2>/dev/null)" -- "${cur}") )
+    return 0
+  fi
+
+  if [[ ${COMP_CWORD} -eq 1 ]]; then
+    COMPREPLY=( $(compgen -W "${commands} ${globals}" -- "${cur}") )
+    return 0
+  fi
+
+  case "${cmd}" in
+    setup|init)
+      COMPREPLY=( $(compgen -W "--interactive -i --name -n --redirect -r --scope -s --force -f --recover --help -h" -- "${cur}") )
+      ;;
+    whoami|test-auth)
+      COMPREPLY=( $(compgen -W "--json --help -h" -- "${cur}") )
+      ;;
+    doctor)
+      if [[ "${prev}" == "--check" ]]; then
+        COMPREPLY=( $(compgen -W "environment installation auth network project sdk filesystem configuration updates" -- "${cur}") )
+      else
+        COMPREPLY=( $(compgen -W "--verbose --json --fix --dry-run --yes -y --report --offline --check --help -h" -- "${cur}") )
+      fi
+      ;;
+    network)
+      if [[ ${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "diagnose help --help -h" -- "${cur}") )
+      else
+        COMPREPLY=( $(compgen -W "--host --timeout --json --help -h" -- "${cur}") )
+      fi
+      ;;
+    project)
+      if [[ ${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "list current switch add remove prune help --help -h" -- "${cur}") )
+      elif [[ "${sub}" == "switch" || "${sub}" == "remove" ]]; then
+        COMPREPLY=( $(compgen -W "$(aid suggest project "${sub}" "${cur}" 2>/dev/null) --print-path --force --json --help -h" -- "${cur}") )
+      else
+        COMPREPLY=( $(compgen -W "--name -n --dry-run --json --help -h" -- "${cur}") )
+      fi
+      ;;
+    apps|app)
+      if [[ ${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "list create get update delete help --help -h" -- "${cur}") )
+      else
+        case "${sub}" in
+          list) COMPREPLY=( $(compgen -W "--search --limit --json --help -h" -- "${cur}") ) ;;
+          create|update) COMPREPLY=( $(compgen -W "--name -n --description -d --help -h" -- "${cur}") ) ;;
+          get) COMPREPLY=( $(compgen -W "--json --help -h" -- "${cur}") ) ;;
+          delete) COMPREPLY=( $(compgen -W "--help -h" -- "${cur}") ) ;;
+        esac
+      fi
+      ;;
+    clients)
+      if [[ ${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "list create get delete rotate-secret help --help -h" -- "${cur}") )
+      else
+        case "${sub}" in
+          list) COMPREPLY=( $(compgen -W "--search --limit --json --help -h" -- "${cur}") ) ;;
+          create) COMPREPLY=( $(compgen -W "--name -n --redirect -r --scope -s --id -i --public -p --help -h" -- "${cur}") ) ;;
+          get) COMPREPLY=( $(compgen -W "--json --help -h" -- "${cur}") ) ;;
+          delete|rotate-secret) COMPREPLY=( $(compgen -W "--help -h" -- "${cur}") ) ;;
+        esac
+      fi
+      ;;
+    link)
+      COMPREPLY=( $(compgen -W "--client -c --force -f --help -h" -- "${cur}") )
+      ;;
+    sync)
+      COMPREPLY=( $(compgen -W "--dry-run --json --help -h" -- "${cur}") )
+      ;;
+    sdk)
+      if [[ ${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "status install pin unpin upgrade update repair help --help -h" -- "${cur}") )
+      else
+        case "${sub}" in
+          status|pin|unpin) COMPREPLY=( $(compgen -W "--json --help -h" -- "${cur}") ) ;;
+          install|upgrade|update) COMPREPLY=( $(compgen -W "--force -f --help -h" -- "${cur}") ) ;;
+          repair) COMPREPLY=( $(compgen -W "--help -h" -- "${cur}") ) ;;
+        esac
+      fi
+      ;;
+    config)
+      if [[ ${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "show validate path profile help --help -h" -- "${cur}") )
+      elif [[ "${sub}" == "profile" && ${COMP_CWORD} -eq 3 ]]; then
+        COMPREPLY=( $(compgen -W "list create use delete current show help --help -h" -- "${cur}") )
+      else
+        COMPREPLY=( $(compgen -W "--issuer --client-id --port --scopes --use --purge-tokens --json --help -h" -- "${cur}") )
+      fi
+      ;;
+    cache)
+      if [[ ${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "status clean help --help -h" -- "${cur}") )
+      else
+        case "${sub}" in
+          status) COMPREPLY=( $(compgen -W "--json --help -h" -- "${cur}") ) ;;
+          clean) COMPREPLY=( $(compgen -W "--update --all --dry-run --json --help -h" -- "${cur}") ) ;;
+        esac
+      fi
+      ;;
+    migrate)
+      if [[ ${COMP_CWORD} -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "status apply --dry-run --yes -y --json --help -h" -- "${cur}") )
+      else
+        COMPREPLY=( $(compgen -W "--dry-run --yes -y --json --help -h" -- "${cur}") )
+      fi
+      ;;
+    upgrade)
+      if [[ "${prev}" == "--channel" ]]; then
+        COMPREPLY=( $(compgen -W "stable next" -- "${cur}") )
+      else
+        COMPREPLY=( $(compgen -W "--check --channel --version --rollback --yes -y --offline --json --help -h" -- "${cur}") )
+      fi
+      ;;
+    completions)
+      COMPREPLY=( $(compgen -W "bash zsh fish powershell --help -h" -- "${cur}") )
+      ;;
+    search|examples|suggest)
+      COMPREPLY=( $(compgen -W "--json --help -h" -- "${cur}") )
+      ;;
+  esac
+}
+complete -F _aid_completions aid ace-id aidc

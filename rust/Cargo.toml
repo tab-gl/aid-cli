@@ -1,32 +1,15 @@
-[package]
-name = "aid-cli"
+[workspace]
+resolver = "2"
+members = ["crates/aid-core", "crates/aid-cli"]
+
+[workspace.package]
 version = "2.1.0"
 edition = "2021"
 rust-version = "1.88"
-description = "Ace Identity Console - Rust CLI for AIDC applications and OAuth clients"
 license = "MIT"
 repository = "https://github.com/tab-gl/aid-cli"
-readme = "README.md"
-keywords = ["cli", "oauth", "oidc", "ace-id", "auth"]
-categories = ["command-line-utilities", "authentication"]
-include = [
-    "src/**",
-    "tests/**",
-    "Cargo.toml",
-    "Cargo.lock",
-    "README.md",
-    "LICENSE",
-]
 
-[lib]
-name = "aid_cli"
-path = "src/lib.rs"
-
-[[bin]]
-name = "aid"
-path = "src/main.rs"
-
-[dependencies]
+[workspace.dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha2 = "0.10"
@@ -34,9 +17,6 @@ getrandom = "0.2"
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 url = "2"
 terminal_size = "0.4"
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 
 [profile.release]
 opt-level = "z"

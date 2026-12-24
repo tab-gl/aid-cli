@@ -1,0 +1,9 @@
+# exit=0
+
+[38;2;161;161;161mMIGRATION STATUS[0m
+
+  [38;2;161;161;161mConfig directory:[0m <config-dir>/aidc
+  [38;2;161;161;161mSession preserved:[0m no saved session found
+
+[38;2;115;190;145m✓[0m [38;2;228;228;228mNo legacy `ace-id-cli` or `ace-id-sdk` migration items detected.[0m
+

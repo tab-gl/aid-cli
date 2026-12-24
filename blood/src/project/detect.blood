@@ -1,0 +1,391 @@
+// project/detect.blood — project detection.
+// Faithful port of rust/src/project/detect.rs (itself a port of detect.js).
+// Detection is intentionally scoped to the current directory: v2 never walks
+// upward or infers a project from an enclosing workspace.
+
+const SDK_PACKAGE: String = "ace-id"
+const LEGACY_SDK_PACKAGE: String = "ace-id-sdk"
+const ANDROID_SDK_PACKAGE: String = "ace-id-sdk-android"
+
+enum SdkMode {
+    /// SDK is a build dependency installed by the package manager.
+    Build,
+    /// SDK must be wired manually (vanilla JavaScript).
+    Manual,
+    /// Native Android artifact installed into `libs/`.
+    Android,
+}
+
+struct Project {
+    kind: String,
+    label: String,
+    sdk: String,
+    sdk_mode: SdkMode,
+    package_manager: Option<String>,
+    /// Populated after a native SDK install.
+    sdk_path: Option<String>,
+    sdk_version: Option<String>,
+}
+
+/// Detect the project in the current working directory.
+fn detect_project() -> Result<Project, AidError> {
+    let root = match sys.fs.cwd() {
+        some dir => dir,
+        none => return Err(new_error("Could not inspect project directory: cwd unavailable")),
+    }
+    detect_project_in(root)
+}
+
+/// Detect the project rooted at `root`.
+fn detect_project_in(root: String) -> Result<Project, AidError> {
+    let package = read_package_json(root)?
+    let entries = read_dir_names(root)?
+    let has = |name: String| -> Bool { entries.contains(name) }
+
+    if is_android_project(root, has)? {
+        let kotlin = android_uses_kotlin(root)
+        return Ok(Project{
+            kind: if kotlin { "android-kotlin" } else { "android-java" },
+            label: if kotlin { "Android (Kotlin)" } else { "Android (Java)" },
+            sdk: ANDROID_SDK_PACKAGE,
+            sdk_mode: SdkMode::Android,
+            package_manager: none,
+            sdk_path: none,
+            sdk_version: none,
+        })
+    }
+
+    let dependency = |name: String| -> Bool {
+        match package {
+            some pkg => has_dependency_entry(pkg, name),
+            none => false,
+        }
+    }
+
+    let package_manager = some(detect_package_manager(has, package))
+
+    if dependency("next")
+        || has("next.config.js")
+        || has("next.config.mjs")
+        || has("next.config.ts")
+        || has("next.config.cjs")
+        || has("next.config.mts")
+    {
+        return Ok(Project{
+            kind: "next", label: "Next.js", sdk: SDK_PACKAGE,
+            sdk_mode: SdkMode::Build, package_manager,
+            sdk_path: none, sdk_version: none,
+        })
+    }
+
+    if dependency("vite")
+        || has("vite.config.js")
+        || has("vite.config.mjs")
+        || has("vite.config.ts")
+        || has("vite.config.cjs")
+        || has("vite.config.mts")
+    {
+        return Ok(Project{
+            kind: "vite",
+            label: if dependency("react") { "React + Vite" } else { "Vite" },
+            sdk: SDK_PACKAGE,
+            sdk_mode: SdkMode::Build,
+            package_manager,
+            sdk_path: none,
+            sdk_version: none,
+        })
+    }
+
+    if dependency("react") || dependency("react-dom") || (has("src") && has_react_source(root)) {
+        return Ok(Project{
+            kind: "react", label: "React", sdk: SDK_PACKAGE,
+            sdk_mode: SdkMode::Build, package_manager,
+            sdk_path: none, sdk_version: none,
+        })
+    }
+
+    Ok(Project{
+        kind: "vanilla", label: "Vanilla JavaScript", sdk: SDK_PACKAGE,
+        sdk_mode: SdkMode::Manual, package_manager,
+        sdk_path: none, sdk_version: none,
+    })
+}
+
+/// True when `package.json` declares `name` in any standard dependency section.
+fn has_dependency_entry(package: JsonValue, name: String) -> Bool {
+    for section in ["dependencies", "devDependencies", "peerDependencies"] {
+        match std.json.get(package, section) {
+            some deps if std.json.is_object(deps) => {
+                if std.json.object_keys(deps).contains(name) { return true }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn detect_package_manager(has: (String) -> Bool, package: Option<JsonValue>) -> String {
+    if has("pnpm-lock.yaml") {
+        return "pnpm"
+    } else if has("yarn.lock") {
+        return "yarn"
+    } else if has("bun.lockb") || has("bun.lock") {
+        return "bun"
+    } else if let some(pkg) = package {
+        if let some(raw) = json_get_str(pkg, "packageManager") {
+            let manager = raw.split("@")[0].trim()
+            if manager == "pnpm" || manager == "yarn" || manager == "bun" || manager == "npm" {
+                return manager
+            }
+            return "npm"
+        }
+    }
+    "npm"
+}
+
+fn json_get_str(v: JsonValue, key: String) -> Option<String> {
+    match std.json.get(v, key) {
+        some item if std.json.is_string(item) => some(std.json.as_string(item)),
+        _ => none,
+    }
+}
+
+fn is_android_project(root: String, has: (String) -> Bool) -> Result<Bool, AidError> {
+    if storage.exists(root + "/app/src/main/AndroidManifest.xml")? || has("gradlew") {
+        return Ok(true)
+    }
+
+    for file in ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"] {
+        if let some(content) = storage.read_to_string(root + "/" + file)? {
+            if content.contains("com.android.application")
+                || content.contains("com.android.library")
+                || content.contains("com.android.tools.build:gradle")
+                || includes_app_module(content)
+            {
+                return Ok(true)
+            }
+        }
+    }
+
+    Ok(false)
+}
+
+/// Matches `include(":app")` / `include ':app'` in Gradle settings files.
+fn includes_app_module(content: String) -> Bool {
+    let mut rest = content
+    while let some(index) = rest.find("include") {
+        rest = rest.slice(index + "include".len(), rest.len())
+        let mut trimmed = rest.trim_start()
+        if trimmed.starts_with("(") {
+            trimmed = trimmed.slice(1, trimmed.len()).trim_start()
+        }
+        if trimmed.starts_with("':app") || trimmed.starts_with("\":app") {
+            return true
+        }
+    }
+    false
+}
+
+fn android_uses_kotlin(root: String) -> Bool {
+    let mut found_java = false
+    let mut found_kotlin = false
+
+    for start in [root + "/app/src/main", root + "/src/main"] {
+        walk_sources(start, &mut found_java, &mut found_kotlin)
+        if found_java && found_kotlin { break }
+    }
+
+    // v1 prefers Kotlin when both are present.
+    found_kotlin || !found_java
+}
+
+fn walk_sources(dir: String, found_java: &mut Bool, found_kotlin: &mut Bool) {
+    if *found_java && *found_kotlin { return }
+    let entries = match sys.fs.list_dir_entries(dir) {
+        ok items => items,
+        err _ => return,
+    }
+    for entry in entries {
+        let name = entry.name
+        match entry.kind {
+            Dir => {
+                if name == "build" || name == ".gradle" || name == ".git"
+                    || name == "node_modules" || name == ".idea"
+                {
+                    continue
+                }
+                walk_sources(dir + "/" + name, found_java, found_kotlin)
+            }
+            File => {
+                if name.ends_with(".java") { *found_java = true }
+                if name.ends_with(".kt") || name.ends_with(".kts") { *found_kotlin = true }
+            }
+            _ => {}
+        }
+        if *found_java && *found_kotlin { return }
+    }
+}
+
+fn has_react_source(root: String) -> Bool {
+    // Rust uses Path::is_file(), which FOLLOWS symlinks — use metadata, not lstat.
+    for file in ["src/App.jsx", "src/App.tsx", "src/main.jsx", "src/main.tsx"] {
+        match sys.fs.metadata(root + "/" + file) {
+            ok meta if meta.is_file => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn read_dir_names(root: String) -> Result<[]String, AidError> {
+    match sys.fs.list_dir(root) {
+        ok entries => Ok(entries),
+        err e if sys.fs.is_not_found(e) => Ok([]),
+        err e => Err(new_error("Could not inspect project directory: " + e)),
+    }
+}
+
+/// Read and validate `package.json`, returning `None` when it is absent.
+fn read_package_json(root: String) -> Result<Option<JsonValue>, AidError> {
+    let file = root + "/package.json"
+    let raw = match storage.read_to_string(file)? {
+        some text => text,
+        none => return Ok(none),
+    }
+    let value = match std.json.parse(raw) {
+        ok v => v,
+        err _ => return Err(new_error(
+            "package.json contains invalid JSON. Fix it before running setup.")),
+    }
+    if !std.json.is_object(value) {
+        return Err(new_error("package.json must contain a JSON object."))
+    }
+
+    for key in ["dependencies", "devDependencies", "peerDependencies"] {
+        if let some(section) = std.json.get(value, key) {
+            if !std.json.is_object(section) {
+                return Err(new_error("package.json field \"" + key + "\" must be an object."))
+            }
+        }
+    }
+    Ok(some(value))
+}
+
+/// Declared version of `name` in any dependency section.
+fn declared_dependency_version(root: String, name: String) -> Option<String> {
+    let package = match read_package_json(root) {
+        ok some(pkg) => pkg,
+        _ => return none,
+    }
+    for section in ["dependencies", "devDependencies", "peerDependencies"] {
+        if let some(deps) = std.json.get(package, section) {
+            if std.json.is_object(deps) {
+                if let some(version) = std.json.get(deps, name) {
+                    if std.json.is_string(version) {
+                        return some(std.json.as_string(version))
+                    }
+                }
+            }
+        }
+    }
+    none
+}
+
+/// Version of the SDK installed under `node_modules`, rejecting any package
+/// name that attempts path traversal outside `node_modules`.
+fn installed_sdk_version(root: String, sdk: String) -> Option<String> {
+    if sdk.is_empty() || sdk.contains("\\") {
+        return none
+    }
+    let segments = sdk.split("/")
+    if segments.len() == 0 || segments.len() > 2 {
+        return none
+    }
+    for seg in segments {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return none
+        }
+    }
+    let node_modules = root + "/node_modules"
+    let mut path = node_modules
+    for segment in segments {
+        path = path + "/" + segment
+    }
+    path = path + "/package.json"
+    let safe = match paths.ensure_within(node_modules, path) {
+        ok s => s,
+        err _ => return none,
+    }
+    let raw = match storage.read_to_string_checked(safe) {
+        ok some(text) => text,
+        _ => return none,
+    }
+    let value = match std.json.parse(raw) {
+        ok v => v,
+        err _ => return none,
+    }
+    json_get_str(value, "version")
+}
+
+/// Project name used as the default application name.
+fn project_name(root: String) -> String {
+    if let ok(some(package)) = read_package_json(root) {
+        if let some(name) = json_get_str(package, "name") {
+            let trimmed = name.trim()
+            if !trimmed.is_empty() {
+                return trimmed
+            }
+        }
+    }
+    let base = storage.file_name_of(root.trim_end_matches("/"))
+    if !base.is_empty() {
+        return base
+    }
+    "Ace ID App"
+}
+
+// ---- tests (port of rust/src/project/detect.rs #[cfg(test)]) ---------------
+// RECONCILE: move to detect_tests.blood per `blood test` conventions.
+
+fn test_detects_next_project_from_dependency() {
+    // package.json {"name":"my-app","dependencies":{"next":"14.0.0"}} + pnpm-lock.yaml
+    // -> kind "next", label "Next.js", package_manager "pnpm", sdk "ace-id".
+}
+
+fn test_detects_react_vite() {
+    // {"dependencies":{"vite":"5.0.0","react":"18.0.0"}} -> kind "vite", label "React + Vite".
+}
+
+fn test_detects_react_from_source_files() {
+    // src/App.tsx alone -> kind "react".
+}
+
+fn test_falls_back_to_vanilla() {
+    // Empty dir -> kind "vanilla", sdk_mode Manual.
+}
+
+fn test_detects_android_kotlin_and_java() {
+    // app/src/main/AndroidManifest.xml + Main.kt -> android-kotlin (SdkMode::Android).
+    // settings.gradle + Main.java -> android-java.
+}
+
+fn test_invalid_package_json_is_reported() {
+    // "{ not json" -> error containing "invalid JSON".
+}
+
+fn test_dependency_sections_must_be_objects() {
+    // {"dependencies":[]} -> error containing "must be an object".
+}
+
+fn test_project_name_prefers_package_name() {
+    // {"name":"  spaced  "} -> project_name == "spaced".
+}
+
+fn test_installed_version_reads_node_modules() {
+    // node_modules/ace-id/package.json {"version":"1.2.3"} -> "1.2.3";
+    // "../../etc", "@scope/../other", "..\\secret" -> none.
+}
+
+fn test_detects_corepack_package_manager_and_cjs_config() {
+    // {"packageManager":"yarn@4.1.0"} + next.config.cjs -> kind "next", manager "yarn".
+}

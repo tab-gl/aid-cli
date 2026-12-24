@@ -1,0 +1,122 @@
+// terminal/spinner.blood — lightweight progress spinner and honest byte-count
+// progress bar. Faithful port of rust/src/terminal/spinner.rs. All live
+// animations write to stderr and are disabled when stderr is not a terminal or
+// when NO_COLOR / TERM=dumb / --quiet / --json / --screen-reader is active.
+
+const UNICODE_FRAMES: []String = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+const ASCII_FRAMES: []String = ["-", "\\", "|", "/"]
+const INTERVAL_MS: Int = 100
+
+fn live_stderr_enabled() -> Bool {
+    !env_disables_color() && !is_quiet() && !is_json_mode() &&
+    !is_screen_reader() && sys.io.stderr_is_terminal()
+}
+
+// RECONCILE: Blood's structured concurrency (std.tasks) drives the animation
+// loop. In non-interactive contexts live_stderr_enabled() is false, so no task
+// is spawned and all methods are no-ops (matching Rust's behaviour).
+struct Spinner {
+    message: String,
+    stop: Bool,
+    enabled: Bool,
+}
+
+fn spinner_start(message: String) -> Spinner {
+    let enabled = live_stderr_enabled()
+    let ascii = use_ascii()
+    if !enabled && is_screen_reader() && !is_quiet() && !is_json_mode() {
+        sys.io.eprintln("WORKING: " + message)
+    }
+    if enabled {
+        // spawn animation task (RECONCILE: std.tasks.spawn with shared cell)
+        spawn_spinner(message, ascii)
+    }
+    Spinner { message: message, stop: false, enabled: enabled }
+}
+
+fn spinner_update(self: Spinner, message: String) -> Unit {
+    self.message = message
+}
+
+// Finish and print a success line (same shape as `success`).
+fn spinner_succeed(self: Spinner, message: String) -> Unit {
+    spinner_finish(self)
+    success(message)
+}
+
+// Finish without printing; caller reports the error once.
+fn spinner_fail(self: Spinner) -> Unit {
+    spinner_finish(self)
+}
+
+fn spinner_finish(self: Spinner) -> Unit {
+    self.stop = true
+    if self.enabled {
+        sys.io.write_stderr("\r\x1b[2K")
+    }
+}
+
+struct ProgressBar {
+    label: String,
+    total: Option<Int>,
+    enabled: Bool,
+    ascii: Bool,
+    last_draw_ms: Int,
+}
+
+fn progress_start(label: String, total: Option<Int>) -> ProgressBar {
+    let enabled = live_stderr_enabled()
+    let total = match total { some t if t > 0 => some(t), _ => none }
+    if !enabled && is_screen_reader() && !is_quiet() && !is_json_mode() {
+        match total {
+            some t => sys.io.eprintln("PROGRESS: " + label + " (" + format_bytes(t) + ")"),
+            none => sys.io.eprintln("PROGRESS: " + label),
+        }
+    }
+    let bar = ProgressBar { label: label, total: total, enabled: enabled, ascii: use_ascii(), last_draw_ms: now_ms() - 1000 }
+    progress_render(bar, 0)
+    bar
+}
+
+fn progress_set_bytes(self: ProgressBar, downloaded: Int) -> Unit {
+    if !self.enabled { return }
+    let throttle = now_ms() - self.last_draw_ms < 80 && match self.total { some t => downloaded < t, none => false }
+    if throttle { return }
+    self.last_draw_ms = now_ms()
+    progress_render(self, downloaded)
+}
+
+fn progress_finish(self: ProgressBar, summary: Option<String>) -> Unit {
+    if self.enabled {
+        sys.io.write_stderr("\r\x1b[2K")
+    }
+    match summary {
+        some msg => {
+            if !is_quiet() && !is_json_mode() { info(msg) }
+        }
+        none => {}
+    }
+}
+
+fn progress_render(self: ProgressBar, downloaded: Int) -> Unit {
+    if !self.enabled { return }
+    let line = format_progress_line(self.label, downloaded, self.total, self.ascii)
+    sys.io.write_stderr("\r\x1b[2K  " + line)
+}
+
+// Honest progress line: only shows percentages when the exact total is known.
+fn format_progress_line(label: String, done: Int, total: Option<Int>, ascii: Bool) -> String {
+    match total {
+        some total if total > 0 => {
+            let clamped = done.min(total)
+            let width = 20
+            let filled = (clamped as Float * width as Float / total as Float) as Int
+            let pct = (clamped as Float * 100.0 / total as Float) as Int
+            let fill_ch = if ascii { "#" } else { "█" }
+            let empty_ch = if ascii { "-" } else { "░" }
+            let bar = fill_ch.repeat(filled) + empty_ch.repeat(width - filled)
+            label + " [" + bar + "] " + pct.to_string() + "% (" + format_bytes(clamped) + " / " + format_bytes(total) + ")"
+        }
+        _ => label + " (" + format_bytes(done) + " transferred)",
+    }
+}

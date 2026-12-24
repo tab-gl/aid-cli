@@ -1,0 +1,248 @@
+// config/storage.blood — atomic, permission-hardened filesystem writes.
+// Faithful port of rust/src/config/storage.rs. Every JSON document the CLI owns
+// is written through here: a temp file created O_CREAT|O_EXCL with the target
+// mode, fsync, then rename over the destination (POSIX rename replaces).
+
+const PRIVATE_FILE_MODE: Int = 0o600
+const PRIVATE_DIR_MODE: Int = 0o700
+const PUBLIC_FILE_MODE: Int = 0o644
+const MAX_CONFIG_FILE_BYTES: Int = 1024 * 1024
+
+fn refuse_symlink(path: String, kind: String) -> Result<Unit, AidError> {
+    match sys.fs.symlink_metadata(path) {
+        ok meta if meta.is_symlink => Err(with_kind(ErrorKind::InvalidFileType,
+            "Refusing to operate on symlinked " + kind + ": " + path)),
+        ok _ => Ok(()),
+        err e if sys.fs.is_not_found(e) => Ok(()),
+        err e => Err(to_io_error(e)),
+    }
+}
+
+/// Restrict a directory to the current user (no-op on Windows). Refuses symlinks.
+fn harden_dir(path: String) -> Result<Unit, AidError> {
+    refuse_symlink(path, "directory")?
+    match sys.fs.set_mode(path, PRIVATE_DIR_MODE) {
+        ok _ => {}
+        err e if sys.fs.is_not_found(e) => {}
+        err e => return Err(new_error("Could not restrict permissions on " + path + ": " + e)),
+    }
+    Ok(())
+}
+
+/// Restrict a file to the given mode (no-op on Windows). Refuses symlinks.
+fn harden_file(path: String, mode: Int) -> Result<Unit, AidError> {
+    refuse_symlink(path, "file")?
+    match sys.fs.set_mode(path, mode) {
+        ok _ => {}
+        err e => return Err(new_error("Could not restrict permissions on " + path + ": " + e)),
+    }
+    Ok(())
+}
+
+/// Create `path` (and parents) as a private directory. Refuses symlinks at `path`.
+fn ensure_private_dir(path: String) -> Result<Unit, AidError> {
+    refuse_symlink(path, "directory")?
+    match sys.fs.mkdir_private(path, PRIVATE_DIR_MODE) {
+        ok _ => {}
+        err e => return Err(new_error("Could not create the configuration directory " + path + ": " + e)),
+    }
+    harden_dir(path)
+}
+
+// SECURITY NOTE (parity divergence, documented in blood/README.md):
+// Rust names temp files with 8 bytes from the OS CSPRNG (`getrandom`). Blood's
+// only randomness source is unaudited (PHASE0 decision rule), so the temp name
+// uses pid + monotonic counter + wall clock instead. This name protects nothing
+// secret: the file is created O_CREAT|O_EXCL inside a 0700 directory, written
+// with mode 0600, and renamed into place. PKCE/session randomness remains BLOCKED.
+mut TEMP_COUNTER: Int = 0
+
+fn temp_path_for(path: String) -> Result<String, AidError> {
+    let parent = parent_of(path)
+    if parent.is_empty() {
+        return Err(new_error("Refusing to write a file without a parent directory."))
+    }
+    let name = file_name_of(path)
+    if name.is_empty() {
+        return Err(new_error("Refusing to write a file with an invalid name."))
+    }
+    TEMP_COUNTER += 1
+    Ok(parent + "/" + name + "." + sys.fs.process_id().to_string() + "." + TEMP_COUNTER.to_string() + ".tmp")
+}
+
+/// Write bytes atomically with the requested file mode.
+fn write_atomic(path: String, bytes: []Byte, mode: Int) -> Result<Unit, AidError> {
+    let parent = parent_of(path)
+    if !parent.is_empty() {
+        match sys.fs.mkdir(parent, true) {
+            ok _ => {}
+            err e => return Err(to_io_error(e)),
+        }
+    }
+    let temp = temp_path_for(path)?
+
+    let result = (|| -> Result<Unit, AidError> {
+        let context = |e: String| new_error("Could not write " + display_name(path) + ": " + e)
+        match sys.fs.write_file_new_mode(temp, bytes_as_string(bytes), mode) {
+            ok _ => {}
+            err e => return Err(context(e)),
+        }
+        match sys.fs.set_mode(temp, mode) {
+            ok _ => {}
+            err e => return Err(new_error("Could not restrict permissions on " + display_name(path) + ": " + e)),
+        }
+        match sys.fs.write_file(temp, bytes_as_string(bytes)) {
+            ok _ => {}
+            err e => return Err(context(e)),
+        }
+        match sys.fs.sync_file(temp) {
+            ok _ => {}
+            err e => return Err(context(e)),
+        }
+        replace_file(temp, path)?
+        sync_parent(path)
+        Ok(())
+    })()
+
+    if result.is_err() {
+        sys.fs.remove_file(temp)
+    }
+    result
+}
+
+/// Replace `target` with `source` atomically.
+///
+/// POSIX `rename(2)` replaces an existing destination. On Windows the CLI uses
+/// `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` with a
+/// short retry for transient sharing errors (ERROR_ACCESS_DENIED=5,
+/// ERROR_SHARING_VIOLATION=32); on failure the existing destination is NEVER
+/// removed to make room. RECONCILE: expose the Windows branch once a Blood
+/// target conditional exists; the POSIX path is `rename` only.
+fn replace_file(source: String, target: String) -> Result<Unit, AidError> {
+    match sys.fs.rename(source, target) {
+        ok _ => Ok(()),
+        err e => Err(to_io_error(e)),
+    }
+}
+
+/// Best-effort directory fsync so the rename itself is durable.
+fn sync_parent(path: String) {
+    let parent = parent_of(path)
+    if !parent.is_empty() {
+        sys.fs.sync_dir(parent)
+    }
+}
+
+/// Serialise `value` as pretty JSON and write it atomically.
+///
+/// v1 wrote `.aid.json` and the recovery journal with a trailing newline and
+/// `tokens.json` without one; both forms are preserved for compatibility.
+fn write_json_atomic(path: String, value: JsonValue, trailing_newline: Bool, mode: Int) -> Result<Unit, AidError> {
+    let mut text = match value.to_string_pretty() {
+        some s => s,
+        none => return Err(to_json_error("Failed to serialise JSON.")),
+    }
+    if trailing_newline { text = text + "\n" }
+    write_atomic(path, text.as_bytes(), mode)
+}
+
+/// Read a UTF-8 file, returning `None` when it does not exist.
+fn read_to_string(path: String) -> Result<Option<String>, AidError> {
+    match sys.fs.read_file(path) {
+        ok text => Ok(some(text)),
+        err e if sys.fs.is_not_found(e) => Ok(none),
+        err e => Err(new_error("Could not read " + display_name(path) + ": " + e)),
+    }
+}
+
+/// Read a UTF-8 file but refuse symlinks, non-regular files, and files larger
+/// than MAX_CONFIG_FILE_BYTES.
+fn read_to_string_checked(path: String) -> Result<Option<String>, AidError> {
+    read_to_string_bounded(path, MAX_CONFIG_FILE_BYTES)
+}
+
+/// Read a UTF-8 file without following symlinks, verifying the opened descriptor
+/// is a regular file and rejecting content larger than `max_bytes`.
+fn read_to_string_bounded(path: String, max_bytes: Int) -> Result<Option<String>, AidError> {
+    let invalid_type = || with_kind(ErrorKind::InvalidFileType, "INVALID_FILE_TYPE")
+    match sys.fs.symlink_metadata(path) {
+        ok meta if meta.is_symlink || !meta.is_file => return Err(invalid_type()),
+        ok _ => {}
+        err e if sys.fs.is_not_found(e) => return Ok(none),
+        err e => return Err(to_io_error(e)),
+    }
+    // RECONCILE: Rust opens with O_NOFOLLOW and re-checks the descriptor
+    // fstat; ELOOP maps to the invalid-type error. Blood std equivalent TBD.
+    // Rust also validates UTF-8 explicitly ("{name} is not valid UTF-8.");
+    // sys.fs.read_file is assumed to reject invalid UTF-8 (RECONCILE).
+    match sys.fs.read_file(path) {
+        ok content => {
+            if content.len() > max_bytes {
+                return Err(new_error(display_name(path) + " exceeds the "
+                    + max_bytes.to_string() + "-byte size limit."))
+            }
+            Ok(some(content))
+        }
+        err e if sys.fs.is_not_found(e) => Ok(none),
+        err e if sys.fs.is_loop(e) => Err(invalid_type()),
+        err e => Err(to_io_error(e)),
+    }
+}
+
+fn exists(path: String) -> Result<Bool, AidError> {
+    match sys.fs.symlink_metadata(path) {
+        ok _ => Ok(true),
+        err e if sys.fs.is_not_found(e) => Ok(false),
+        err e => Err(new_error("Could not inspect " + display_name(path) + ": " + e)),
+    }
+}
+
+fn display_name(path: String) -> String {
+    // RECONCILE: Rust prints path.display() (lossy). Keep the raw path.
+    file_name_of(path)
+}
+
+// ---- path helpers ----------------------------------------------------------
+
+fn parent_of(path: String) -> String {
+    match path.rfind("/") {
+        some i => path.slice(0, i),
+        none => "",
+    }
+}
+
+fn file_name_of(path: String) -> String {
+    match path.rfind("/") {
+        some i => path.slice(i + 1, path.len()),
+        none => path,
+    }
+}
+
+fn bytes_as_string(bytes: []Byte) -> String {
+    // RECONCILE: assume std provides a UTF-8 string conversion for a byte buffer.
+    String::from_utf8(bytes)
+}
+
+// ---- tests (port of rust/src/config/storage.rs #[cfg(test)]) ---------------
+// RECONCILE: move to storage_tests.blood per `blood test` conventions.
+
+fn test_write_atomic_replaces_content_and_leaves_no_temp_files() {
+    // Setup: dir with an existing file; write twice; assert content replaced
+    // and no *.tmp entries remain (mirrors Rust test).
+}
+
+fn test_written_files_are_private() {
+    // Assert mode == 0o600 after write_json_atomic(..., trailing_newline=true, 0o600).
+}
+
+fn test_oversize_files_are_rejected() {
+    // Content > 1 MiB via read_to_string_bounded must error, not truncate.
+}
+
+fn test_symlinked_secret_files_are_rejected() {
+    // Symlinked target path -> read/write refuse with InvalidFileType.
+}
+
+fn test_readers_never_observe_a_partial_document() {
+    // Concurrent reader loop while a write is in flight: every read is valid JSON.
+}

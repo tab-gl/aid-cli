@@ -1,0 +1,365 @@
+// doctor/checks/project_sdk.blood — project detection, `.aid.json`, recovery
+// journal, and SDK checks. Faithful port of rust/src/doctor/checks/project_sdk.rs.
+
+use doctor.{Category, CheckResult, DoctorContext}
+
+fn check_project(ctx: DoctorContext) -> []CheckResult {
+    let mut results: []CheckResult = []
+    let detected = detect.detect_project_in(ctx.cwd)
+
+    match detected {
+        ok project => {
+            let mut check = CheckResult.pass(
+                "project.detection", Category.Project, "Project detection",
+                project.label + " (" + project.kind + ").",
+            )
+            .with_evidence("kind", std.json.string(project.kind))
+            .with_evidence("label", std.json.string(project.label))
+            .with_evidence("sdk", std.json.string(project.sdk))
+            if let some(pm) = project.package_manager {
+                check = check.with_evidence("package_manager", std.json.string(pm))
+            }
+            results.push(check)
+        }
+        err e => {
+            results.push(
+                CheckResult.fail(
+                    "project.detection", Category.Project, "Project detection",
+                    error.message_of(e),
+                )
+                .with_remediation("Fix package.json syntax or structure in the current directory."))
+        }
+    }
+
+    let project_for_config = match detected {
+        ok p => some(p),
+        err _ => none,
+    }
+    results.push(check_project_config(ctx, project_for_config))
+    results.push(check_recovery_journal(ctx.cwd + "/" + project.RECOVERY_FILE))
+    results
+}
+
+fn check_project_config(ctx: DoctorContext, project: Option<Project>) -> CheckResult {
+    let path = ctx.cwd + "/" + project.CONFIG_FILE
+    let raw = match storage.read_to_string_checked(path) {
+        ok none => {
+            return CheckResult.pass(
+                "project.config", Category.Project, "Project configuration",
+                "Current directory is not linked (no .aid.json).",
+            )
+            .with_evidence("linked", std.json.bool(false))
+        }
+        ok some(text) => text,
+        err e if error.message_of(e) == "INVALID_FILE_TYPE" => {
+            return CheckResult.fail(
+                "project.config", Category.Project, "Project configuration",
+                project.CONFIG_FILE + " is a symlink or non-regular file.",
+            )
+            .with_remediation("Replace .aid.json with a regular file.")
+        }
+        err e => {
+            return CheckResult.fail(
+                "project.config", Category.Project, "Project configuration",
+                "Could not read " + project.CONFIG_FILE + ": " + error.message_of(e),
+            )
+        }
+    }
+
+    let value = match std.json.parse(raw) {
+        ok v => v,
+        err _ => {
+            return CheckResult.fail(
+                "project.config", Category.Project, "Project configuration",
+                project.CONFIG_FILE + " contains invalid JSON.",
+            )
+            .with_remediation("Repair .aid.json manually or relink with `aid link <app_id> --force`.")
+        }
+    }
+    if !std.json.is_object(value) {
+        return CheckResult.fail(
+            "project.config", Category.Project, "Project configuration",
+            project.CONFIG_FILE + " must contain a JSON object.",
+        )
+        .with_remediation("Repair .aid.json manually or relink with `aid link <app_id> --force`.")
+    }
+    let doc = std.json.as_object(value)
+
+    let mut errors: []String = []
+    let mut warnings: []String = []
+    let app_id = json_doc_str(doc, "app_id").filter(|s| !s.trim().is_empty())
+    if app_id == none {
+        errors.push("Missing or invalid app_id.")
+    }
+    if let some(client_id) = std.json.object_get(doc, "client_id") {
+        let valid = std.json.is_string(client_id)
+            && !std.json.as_string(client_id).trim().is_empty()
+        if !std.json.is_null(client_id) && !valid {
+            errors.push("Invalid client_id field.")
+        }
+    }
+    if let ok(config) = ctx.config {
+        if let some(issuer) = json_doc_str(doc, "issuer") {
+            if issuer != config.issuer {
+                errors.push("Issuer mismatch: .aid.json uses " + issuer
+                    + ", active issuer is " + config.issuer + ".")
+            }
+        }
+    }
+    if let some(proj) = project {
+        if let some(kind) = json_doc_str(doc, "project_type") {
+            if kind != proj.kind {
+                warnings.push("Recorded project_type `" + kind
+                    + "` differs from detected `" + proj.kind + "`.")
+            }
+        }
+        if let some(sdk) = json_doc_str(doc, "sdk") {
+            if sdk != proj.sdk {
+                warnings.push("Recorded sdk `" + sdk
+                    + "` differs from detected `" + proj.sdk + "`.")
+            }
+        }
+    }
+
+    let mut check = if !errors.is_empty() {
+        CheckResult.fail(
+            "project.config", Category.Project, "Project configuration",
+            errors.join(" "),
+        )
+        .with_remediation("Check AIDC_ISSUER or run `aid link <app_id> --force`.")
+    } else if !warnings.is_empty() {
+        CheckResult.warning(
+            "project.config", Category.Project, "Project configuration",
+            warnings.join(" "),
+        )
+        .with_remediation("Run `aid link <app_id> --force` or `aid setup` to inspect drift.")
+    } else {
+        CheckResult.pass(
+            "project.config", Category.Project, "Project configuration",
+            "Linked to app " + app_id.unwrap_or("(unknown)") + ".",
+        )
+    }
+    check = check.with_evidence("linked", std.json.bool(true))
+    if let some(id) = app_id {
+        check = check.with_evidence("app_id", std.json.string(id))
+    }
+    if let some(cid) = json_doc_str(doc, "client_id") {
+        check = check.with_evidence("client_id", std.json.string(cid))
+    }
+    check
+}
+
+fn check_recovery_journal(path: String) -> CheckResult {
+    match storage.read_to_string_checked(path) {
+        ok none => CheckResult.pass(
+            "project.recovery", Category.Project, "Setup recovery journal",
+            "No interrupted setup record."),
+        ok some(raw) => match std.json.parse(raw) {
+            ok value => {
+                let stage = json_value_str(value, "stage").unwrap_or("unknown")
+                CheckResult.warning(
+                    "project.recovery", Category.Project, "Setup recovery journal",
+                    project.RECOVERY_FILE + " is present (stage: " + stage + ").",
+                )
+                .with_evidence("stage", std.json.string(stage))
+                .with_remediation(
+                    "Run `aid setup --recover` to inspect or clean up interrupted setup resources.")
+            }
+            err _ => CheckResult.fail(
+                "project.recovery", Category.Project, "Setup recovery journal",
+                project.RECOVERY_FILE + " exists and contains invalid JSON.",
+            )
+            .with_remediation("Inspect .aid-setup-recovery.json manually before removing it."),
+        },
+        err e if error.message_of(e) == "INVALID_FILE_TYPE" => CheckResult.fail(
+            "project.recovery", Category.Project, "Setup recovery journal",
+            project.RECOVERY_FILE + " is a symlink or non-regular file."),
+        err e => CheckResult.warning(
+            "project.recovery", Category.Project, "Setup recovery journal",
+            "Could not read " + project.RECOVERY_FILE + ": " + error.message_of(e)),
+    }
+}
+
+fn json_doc_str(doc: JsonObject, key: String) -> Option<String> {
+    match std.json.object_get(doc, key) {
+        some item if std.json.is_string(item) => some(std.json.as_string(item)),
+        _ => none,
+    }
+}
+
+fn json_value_str(v: JsonValue, key: String) -> Option<String> {
+    match std.json.get(v, key) {
+        some item if std.json.is_string(item) => some(std.json.as_string(item)),
+        _ => none,
+    }
+}
+
+fn check_sdk(ctx: DoctorContext) -> []CheckResult {
+    let project = match detect.detect_project_in(ctx.cwd) {
+        ok p => p,
+        err _ => return [CheckResult.skipped(
+            "sdk.status", Category.Sdk, "SDK status",
+            "Skipped because project detection failed.")],
+    }
+
+    let doc = match storage.read_to_string_checked(ctx.cwd + "/" + project.CONFIG_FILE) {
+        ok some(raw) => match std.json.parse(raw) {
+            ok v if std.json.is_object(v) => some(std.json.as_object(v)),
+            _ => none,
+        },
+        _ => none,
+    }
+
+    match project.sdk_mode {
+        SdkMode::Manual => [CheckResult.pass(
+            "sdk.status", Category.Sdk, "SDK status",
+            "Manual integration (no build-time SDK required).",
+        )
+        .with_evidence("sdk", std.json.string(project.sdk))
+        .with_evidence("mode", std.json.string("manual"))],
+        SdkMode::Build => [check_js_sdk(ctx.cwd, project, doc)],
+        SdkMode::Android => [check_android_sdk(ctx.cwd, project, doc)],
+    }
+}
+
+fn check_js_sdk(root: String, project: Project, doc: Option<JsonObject>) -> CheckResult {
+    let manager = project.package_manager.unwrap_or("npm")
+    let manager_bin = if sys.env.const_os() == "windows" && manager == "bun" {
+        "bun.exe"
+    } else {
+        manager
+    }
+    let manager_ok = util.command_exists(manager_bin) || util.command_exists(manager)
+    let declared = detect.declared_dependency_version(root, project.sdk)
+    let installed = detect.installed_sdk_version(root, project.sdk)
+    let recorded = match doc {
+        some d => json_doc_str(d, "sdk_version"),
+        none => none,
+    }
+
+    let legacy_pkg = detect.declared_dependency_version(root, detect.LEGACY_SDK_PACKAGE)
+    let legacy_cfg = match doc {
+        some d => json_doc_str(d, "sdk") == some(detect.LEGACY_SDK_PACKAGE),
+        none => false,
+    }
+    let pinned = match doc {
+        some d => json_doc_str(d, "sdk_pin").filter(|s| !s.trim().is_empty()),
+        none => none,
+    }
+
+    let mut warnings: []String = []
+    let mut errors: []String = []
+    if legacy_pkg != none || legacy_cfg {
+        warnings.push("Legacy `ace-id-sdk` detected; it was renamed to `ace-id`. Run `aid migrate`.")
+    }
+    if let (some(pin), some(inst)) = (pinned, installed) {
+        if pin != inst {
+            errors.push("SDK is pinned to " + pin + " in .aid.json, but installed version is " + inst + ".")
+        }
+    }
+    if !manager_ok {
+        warnings.push("Package manager `" + manager + "` was not found on PATH.")
+    }
+    if declared == none {
+        warnings.push(project.sdk + " is not declared in package.json.")
+    }
+    if declared != none && installed == none {
+        warnings.push(project.sdk + " is declared in package.json but not installed in node_modules.")
+    }
+    if let (some(range), some(version)) = (declared, installed) {
+        if semver.range_compatibility(range, version) == some(false) {
+            errors.push("Installed " + project.sdk + " " + version
+                + " does not satisfy declared range " + range + ".")
+        }
+    }
+    if let (some(rec), some(inst)) = (recorded, installed) {
+        if rec != inst {
+            warnings.push("Recorded sdk_version " + rec + " differs from installed " + inst + ".")
+        }
+    }
+
+    let mut check = if !errors.is_empty() {
+        CheckResult.fail("sdk.status", Category.Sdk, "SDK status", errors.join(" "))
+            .with_remediation("Run `aid sdk repair` or reinstall dependencies.")
+    } else if !warnings.is_empty() {
+        CheckResult.warning("sdk.status", Category.Sdk, "SDK status", warnings.join(" "))
+            .with_remediation("Run `aid sdk install` or `aid sdk repair`.")
+    } else {
+        CheckResult.pass(
+            "sdk.status", Category.Sdk, "SDK status",
+            project.sdk + " " + installed.unwrap_or("?")
+                + " matches declared range " + declared.unwrap_or("?") + ".",
+        )
+    }
+    check = check
+        .with_evidence("sdk", std.json.string(project.sdk))
+        .with_evidence("mode", std.json.string("build"))
+        .with_evidence("package_manager", std.json.string(manager))
+        .with_evidence("package_manager_available", std.json.bool(manager_ok))
+    if let some(d) = declared {
+        check = check.with_evidence("declared_version", std.json.string(d))
+    }
+    if let some(i) = installed {
+        check = check.with_evidence("installed_version", std.json.string(i))
+    }
+    check
+}
+
+fn check_android_sdk(root: String, project: Project, doc: Option<JsonObject>) -> CheckResult {
+    let default_rel = sdk.ANDROID_SDK_DIR + "/" + sdk.ANDROID_SDK_ASSET
+    let rel = match doc {
+        some d => json_doc_str(d, "sdk_path").unwrap_or(default_rel),
+        none => default_rel,
+    }
+    let resolved = match paths.ensure_within(root, rel) {
+        ok path => path,
+        err _ => {
+            return CheckResult.fail(
+                "sdk.status", Category.Sdk, "SDK status",
+                "Configured sdk_path `" + rel + "` escapes the project directory.",
+            )
+            .with_evidence("sdk", std.json.string(project.sdk))
+            .with_evidence("mode", std.json.string("android"))
+            .with_remediation("Set sdk_path inside the project directory and run `aid sdk repair`.")
+        }
+    }
+
+    match sys.fs.metadata(resolved) {
+        ok meta if meta.is_file => {}
+        _ => {
+            return CheckResult.warning(
+                "sdk.status", Category.Sdk, "SDK status",
+                "Android SDK artifact missing at " + rel + ".",
+            )
+            .with_evidence("sdk", std.json.string(project.sdk))
+            .with_evidence("mode", std.json.string("android"))
+            .with_evidence("artifact_path", std.json.string(rel))
+            .with_remediation("Run `aid sdk install` to download and verify the pinned 1.1 artifact.")
+        }
+    }
+
+    match verify.verify_android_artifact(resolved) {
+        ok true => CheckResult.pass(
+            "sdk.status", Category.Sdk, "SDK status",
+            "Android SDK 1.1 verified at " + rel + ".",
+        )
+        .with_evidence("sdk", std.json.string(project.sdk))
+        .with_evidence("mode", std.json.string("android"))
+        .with_evidence("artifact_path", std.json.string(rel))
+        .with_evidence("artifact_verified", std.json.bool(true)),
+        ok false => CheckResult.fail(
+            "sdk.status", Category.Sdk, "SDK status",
+            "Android SDK artifact at " + rel + " does not match the pinned 1.1 SHA-256.",
+        )
+        .with_evidence("sdk", std.json.string(project.sdk))
+        .with_evidence("mode", std.json.string("android"))
+        .with_evidence("artifact_path", std.json.string(rel))
+        .with_evidence("artifact_verified", std.json.bool(false))
+        .with_remediation("Run `aid sdk repair` to reinstall the verified artifact."),
+        err e => CheckResult.fail(
+            "sdk.status", Category.Sdk, "SDK status",
+            "Could not read Android SDK artifact at " + rel + ": " + error.message_of(e),
+        )
+        .with_evidence("artifact_path", std.json.string(rel)),
+    }
+}

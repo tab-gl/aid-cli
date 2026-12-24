@@ -1,0 +1,64 @@
+# exit=0
+{
+  "schema_version": 1,
+  "cli_version": "2.1.0",
+  "generated_at": "<iso8601>",
+  "offline": true,
+  "dry_run": false,
+  "profile": "default",
+  "categories": [
+    "environment"
+  ],
+  "summary": {
+    "total": 3,
+    "passed": 2,
+    "warnings": 1,
+    "failed": 0,
+    "skipped": 0
+  },
+  "checks": [
+    {
+      "id": "environment.platform",
+      "category": "environment",
+      "title": "Platform & terminal",
+      "status": "pass",
+      "severity": "info",
+      "message": "linux/x86_64 (x86_64-unknown-linux-gnu)",
+      "evidence": {
+        "os": "linux",
+        "arch": "x86_64",
+        "target": "x86_64-unknown-linux-gnu",
+        "stdin_tty": false,
+        "stdout_tty": false,
+        "stderr_tty": false,
+        "ci": false,
+        "no_color": false,
+        "term": "xterm-256color"
+      },
+      "repairable": false
+    },
+    {
+      "id": "environment.browser",
+      "category": "environment",
+      "title": "Browser launcher",
+      "status": "warning",
+      "severity": "warning",
+      "message": "No browser launcher found (headless environment).",
+      "remediation": "Set BROWSER or copy the authorize URL printed by `aid login`.",
+      "repairable": false
+    },
+    {
+      "id": "environment.env_vars",
+      "category": "environment",
+      "title": "Environment variables",
+      "status": "pass",
+      "severity": "info",
+      "message": "No AIDC_* or proxy environment overrides are set.",
+      "evidence": {
+        "count": 0
+      },
+      "repairable": false
+    }
+  ],
+  "repairs": []
+}

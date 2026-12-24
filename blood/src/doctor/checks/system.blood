@@ -1,0 +1,555 @@
+// doctor/checks/system.blood — environment, installation, configuration and
+// filesystem checks. Faithful port of rust/src/doctor/checks/system.rs.
+
+use doctor.{Category, CheckResult, DoctorContext}
+use doctor.repair.{FIX_CONFIG_DIR_PERMISSIONS, CLEAN_STALE_TEMP_FILES, FIX_PROJECT_CONFIG_PERMISSIONS}
+
+// Environment constants used by the overrides check (see rust/src/sdk/install.rs,
+// rust/src/update.rs — same literal values; sdk/update modules stay partly in Rust).
+const SDK_RELEASE_BASE_ENV: String = "AIDC_SDK_RELEASE_BASE"
+const SDK_INSTALL_TIMEOUT_ENV: String = "AIDC_SDK_INSTALL_TIMEOUT_MS"
+const UPDATE_URL_ENV: String = "AIDC_UPDATE_URL"
+
+// RECONCILE: cfg!(target_os)/cfg!(windows) equivalents — Blood target
+// conditionals TBD; the doctor checks only branch on these three.
+fn is_macos() -> Bool {
+    sys.env.const_os() == "macos"
+}
+
+fn is_windows() -> Bool {
+    sys.env.const_os() == "windows"
+}
+
+fn check_environment(ctx: DoctorContext) -> []CheckResult {
+    let mut results: []CheckResult = []
+
+    let os = sys.env.const_os()          // RECONCILE: std::env::consts::OS
+    let arch = sys.env.const_arch()      // RECONCILE: std::env::consts::ARCH
+    let target = util.current_target_triple().unwrap_or("custom")
+    let stdout_tty = sys.tty.stdout_is_tty()
+    let stderr_tty = sys.tty.stderr_is_tty()
+    let stdin_tty = sys.tty.stdin_is_tty()
+    let ci = ctx.env("CI") != none
+    let no_color = ctx.env("NO_COLOR") != none
+    let term = ctx.env("TERM").unwrap_or("(unset)")
+
+    results.push(
+        CheckResult.pass(
+            "environment.platform", Category.Environment, "Platform & terminal",
+            os + "/" + arch + " (" + target + ")",
+        )
+        .with_evidence("os", std.json.string(os))
+        .with_evidence("arch", std.json.string(arch))
+        .with_evidence("target", std.json.string(target))
+        .with_evidence("stdin_tty", std.json.bool(stdin_tty))
+        .with_evidence("stdout_tty", std.json.bool(stdout_tty))
+        .with_evidence("stderr_tty", std.json.bool(stderr_tty))
+        .with_evidence("ci", std.json.bool(ci))
+        .with_evidence("no_color", std.json.bool(no_color))
+        .with_evidence("term", std.json.string(term))
+    )
+
+    results.push(check_browser(ctx))
+    results.push(check_env_vars(ctx))
+    results
+}
+
+fn check_browser(ctx: DoctorContext) -> CheckResult {
+    if let some(raw) = ctx.env("BROWSER") {
+        let browser = raw.trim()
+        if !browser.is_empty() {
+            if util.command_exists(browser) {
+                return CheckResult.pass(
+                    "environment.browser", Category.Environment, "Browser launcher",
+                    "Configured via BROWSER (" + browser + ").",
+                )
+                .with_evidence("source", std.json.string("BROWSER"))
+                .with_evidence("command", std.json.string(browser))
+            }
+            return CheckResult.warning(
+                "environment.browser", Category.Environment, "Browser launcher",
+                "BROWSER is set to `" + browser + "`, which was not found on PATH.",
+            )
+            .with_evidence("source", std.json.string("BROWSER"))
+            .with_remediation(
+                "Update or unset BROWSER, or open the authorize URL manually during `aid login`.")
+        }
+    }
+
+    let candidates: []String = if is_macos() {
+        ["open"]
+    } else if is_windows() {
+        ["explorer.exe"]
+    } else {
+        ["termux-open-url", "xdg-open"]
+    }
+
+    for candidate in candidates {
+        if util.command_exists(candidate) {
+            return CheckResult.pass(
+                "environment.browser", Category.Environment, "Browser launcher",
+                "Detected `" + candidate + "`.",
+            )
+            .with_evidence("source", std.json.string("default"))
+            .with_evidence("command", std.json.string(candidate))
+        }
+    }
+
+    CheckResult.warning(
+        "environment.browser", Category.Environment, "Browser launcher",
+        "No browser launcher found (headless environment).",
+    )
+    .with_remediation("Set BROWSER or copy the authorize URL printed by `aid login`.")
+}
+
+fn check_env_vars(ctx: DoctorContext) -> CheckResult {
+    let mut aidc_vars = std.json.object_new()
+    for (key, value) in ctx.env_snapshot {
+        let is_aidc = key.starts_with("AIDC_")
+        let is_proxy = key == "HTTPS_PROXY" || key == "https_proxy" || key == "HTTP_PROXY"
+            || key == "http_proxy" || key == "NO_PROXY" || key == "no_proxy"
+        if !is_aidc && !is_proxy { continue }
+        let upper = key.to_ascii_uppercase()
+        let display = if value.is_empty() {
+            "(empty)"
+        } else if upper.contains("SECRET") || upper.contains("TOKEN")
+            || upper.contains("KEY") || upper.contains("PASS")
+        {
+            "[REDACTED]"
+        } else if (upper.ends_with("_PROXY") && upper != "NO_PROXY")
+            || value.starts_with("http://")
+            || value.starts_with("https://")
+        {
+            util.redact_url_credentials(value).unwrap_or("[INVALID URL]")
+        } else {
+            value
+        }
+        std.json.object_set(aidc_vars, key, std.json.string(display))
+    }
+
+    let count = std.json.object_len(aidc_vars)
+    let msg = if count == 0 {
+        "No AIDC_* or proxy environment overrides are set."
+    } else {
+        count.to_string() + " AIDC_*/proxy environment variable(s) present (values redacted where sensitive)."
+    }
+    let mut check = CheckResult.pass(
+        "environment.env_vars", Category.Environment, "Environment variables", msg)
+    std.json.object_set(check.evidence, "count", std.json.number(count))
+    if count != 0 {
+        std.json.object_set(check.evidence, "variables", std.json.value_from_object(aidc_vars))
+    }
+    check
+}
+
+fn check_installation(_ctx: DoctorContext) -> []CheckResult {
+    let mut results: []CheckResult = []
+    let version = cli.version()
+    let exe = sys.fs.current_exe()          // RECONCILE: std::env::current_exe
+    let source = util.detect_install_source(exe.as_deref())
+
+    let binary_check = match exe {
+        some path => CheckResult.pass(
+            "installation.binary", Category.Installation, "CLI binary",
+            "aid " + version + " (" + source + ") at " + path,
+        )
+        .with_evidence("path", std.json.string(path)),
+        none => CheckResult.warning(
+            "installation.binary", Category.Installation, "CLI binary",
+            "aid " + version + " (could not resolve executable path).",
+        ),
+    }
+    let mut binary_check = binary_check
+        .with_evidence("version", std.json.string(version))
+        .with_evidence("install_source", std.json.string(source))
+    if let some(triple) = util.current_target_triple() {
+        binary_check = binary_check.with_evidence("target", std.json.string(triple))
+    }
+    results.push(binary_check)
+
+    let on_path = util.find_commands("aid")
+    if on_path.is_empty() {
+        results.push(
+            CheckResult.warning(
+                "installation.path", Category.Installation, "PATH discovery",
+                "`aid` was not found on PATH.",
+            )
+            .with_remediation("Add the directory containing `aid` to your PATH."))
+    } else if on_path.len() > 1 {
+        let joined = on_path.join(", ")
+        results.push(
+            CheckResult.warning(
+                "installation.path", Category.Installation, "PATH discovery",
+                "Multiple `aid` executables found on PATH (" + on_path.len().to_string() + ").",
+            )
+            .with_evidence("matches", std.json.string(joined))
+            .with_remediation(
+                "Remove older copies (such as legacy `ace-id-cli`) to avoid version shadowing."))
+    } else {
+        results.push(
+            CheckResult.pass(
+                "installation.path", Category.Installation, "PATH discovery",
+                "Resolved on PATH: " + on_path[0],
+            )
+            .with_evidence("path", std.json.string(on_path[0])))
+    }
+
+    let legacy_bins = util.find_commands("ace-id-cli")
+    if !legacy_bins.is_empty() {
+        let joined = legacy_bins.join(", ")
+        results.push(
+            CheckResult.warning(
+                "installation.legacy_cli", Category.Installation, "Legacy CLI package",
+                "Found legacy `ace-id-cli` binary on PATH (" + joined + ").",
+            )
+            .with_evidence("matches", std.json.string(joined))
+            .with_remediation("Run `aid migrate` and uninstall the legacy `ace-id-cli` package."))
+    }
+
+    results
+}
+
+fn check_configuration(ctx: DoctorContext) -> []CheckResult {
+    let mut results: []CheckResult = []
+
+    match ctx.config {
+        ok config => {
+            results.push(
+                CheckResult.pass(
+                    "configuration.runtime", Category.Configuration, "Runtime configuration",
+                    "Issuer " + config.issuer + " (client " + config.client_id + ").",
+                )
+                .with_evidence("issuer", std.json.string(config.issuer))
+                .with_evidence("client_id", std.json.string(config.client_id))
+                .with_evidence("callback_port", std.json.number(config.callback_port))
+                .with_evidence("scopes", std.json.string(config.scopes))
+                .with_evidence("request_timeout_ms", std.json.number(config.request_timeout_ms))
+                .with_evidence("callback_timeout_ms", std.json.number(config.callback_timeout_ms))
+                .with_evidence("refresh_leeway_ms", std.json.number(config.refresh_leeway_ms))
+            )
+
+            // Non-destructive loopback port check.
+            let port_check = match sys.io.tcp_bind_loopback(config.callback_port) {
+                ok _ => CheckResult.pass(
+                    "configuration.callback_port", Category.Configuration, "OAuth callback port",
+                    "127.0.0.1:" + config.callback_port.to_string() + " is available.",
+                )
+                .with_evidence("port", std.json.number(config.callback_port)),
+                err e if sys.io.is_addr_in_use(e) => CheckResult.warning(
+                    "configuration.callback_port", Category.Configuration, "OAuth callback port",
+                    "127.0.0.1:" + config.callback_port.to_string() + " is currently in use.",
+                )
+                .with_evidence("port", std.json.number(config.callback_port))
+                .with_remediation("Close the process listening on that port or set AIDC_PORT before running `aid login`."),
+                err e => CheckResult.warning(
+                    "configuration.callback_port", Category.Configuration, "OAuth callback port",
+                    "Could not probe 127.0.0.1:" + config.callback_port.to_string() + ": " + e,
+                )
+                .with_evidence("port", std.json.number(config.callback_port)),
+            }
+            results.push(port_check)
+        }
+        err message => {
+            results.push(
+                CheckResult.fail(
+                    "configuration.runtime", Category.Configuration, "Runtime configuration",
+                    message,
+                )
+                .with_remediation("Fix or unset the invalid AIDC_* environment variable."))
+            results.push(CheckResult.skipped(
+                "configuration.callback_port", Category.Configuration, "OAuth callback port",
+                "Skipped because runtime configuration is invalid."))
+        }
+    }
+
+    results.push(check_overrides(ctx))
+    results.push(check_proxy(ctx))
+    results
+}
+
+fn check_overrides(ctx: DoctorContext) -> CheckResult {
+    let mut issues: []String = []
+    let evidence = std.json.object_new()
+
+    for key in [SDK_RELEASE_BASE_ENV, UPDATE_URL_ENV] {
+        if let some(raw_untrimmed) = ctx.env(key) {
+            let raw = raw_untrimmed.trim()
+            if !raw.is_empty() {
+                let redacted = util.redact_url_credentials(raw).unwrap_or("[INVALID URL]")
+                std.json.object_set(evidence, key, std.json.string(redacted))
+                if !is_permitted_download_url(raw) {
+                    issues.push(key + " is not a permitted HTTPS or http://127.0.0.1 URL (credentials forbidden) and will be ignored.")
+                }
+            }
+        }
+    }
+
+    if let some(raw_untrimmed) = ctx.env(SDK_INSTALL_TIMEOUT_ENV) {
+        let raw = raw_untrimmed.trim()
+        if !raw.is_empty() {
+            std.json.object_set(evidence, SDK_INSTALL_TIMEOUT_ENV, std.json.string(raw))
+            let ok_timeout = match raw.parse_int() {
+                some ms => ms > 0,
+                none => false,
+            }
+            if !ok_timeout {
+                issues.push(SDK_INSTALL_TIMEOUT_ENV + " must be a positive integer (milliseconds); default 300000ms will be used.")
+            }
+        }
+    }
+
+    let mut check = if issues.is_empty() {
+        CheckResult.pass(
+            "configuration.overrides", Category.Configuration,
+            "Optional URL & timeout overrides",
+            if std.json.object_len(evidence) == 0 {
+                "Using default endpoints and SDK install timeout."
+            } else {
+                "All optional overrides are valid."
+            },
+        )
+    } else {
+        CheckResult.warning(
+            "configuration.overrides", Category.Configuration,
+            "Optional URL & timeout overrides",
+            issues.join(" "),
+        )
+        .with_remediation("Update or unset the reported environment variables.")
+    }
+    check.evidence = evidence
+    check
+}
+
+fn check_proxy(ctx: DoctorContext) -> CheckResult {
+    let evidence = std.json.object_new()
+    let mut invalid: []String = []
+
+    for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        if let some(raw_untrimmed) = ctx.env(key) {
+            let raw = raw_untrimmed.trim()
+            if !raw.is_empty() {
+                // RECONCILE: Rust additionally validates via ureq::Proxy::new(raw);
+                // the URL-subset parse below stands in until a Blood equivalent.
+                match util.redact_url_credentials(raw) {
+                    some redacted if config_mod.parse_url(raw) != none => {
+                        std.json.object_set(evidence, key, std.json.string(redacted))
+                    }
+                    _ => {
+                        std.json.object_set(evidence, key, std.json.string("[INVALID URL]"))
+                        invalid.push(key)
+                    }
+                }
+            }
+        }
+    }
+
+    for key in ["NO_PROXY", "no_proxy"] {
+        if let some(raw) = ctx.env(key) {
+            std.json.object_set(evidence, key, std.json.string(
+                if raw.is_empty() { "(empty)" } else { raw }))
+        }
+    }
+
+    let mut check = if !invalid.is_empty() {
+        CheckResult.fail(
+            "configuration.proxy", Category.Configuration, "HTTP proxy settings",
+            "Invalid proxy URL in: " + invalid.join(", ") + ".",
+        )
+        .with_remediation(
+            "Set a valid proxy URL (e.g. http://proxy.example:8080) or unset the variable.")
+    } else if std.json.object_len(evidence) == 0 {
+        CheckResult.pass(
+            "configuration.proxy", Category.Configuration, "HTTP proxy settings",
+            "No proxy configured (direct connections).")
+    } else {
+        CheckResult.pass(
+            "configuration.proxy", Category.Configuration, "HTTP proxy settings",
+            "Proxy configuration parsed cleanly.")
+    }
+    check.evidence = evidence
+    check
+}
+
+/// Whether a release or asset URL may be fetched: HTTPS to any host, or plain
+/// HTTP only to the exact loopback address `127.0.0.1` (tests/local mirrors).
+/// Embedded credentials are always refused. (Port of http::is_permitted_download_url.)
+fn is_permitted_download_url(raw: String) -> Bool {
+    let url = match config_mod.parse_url(raw) {
+        some u => u,
+        none => return false,
+    }
+    if !url.username.is_empty() || url.password != none {
+        return false
+    }
+    match url.scheme {
+        "https" => true,
+        "http" => url.host == "127.0.0.1",
+        _ => false,
+    }
+}
+
+fn check_filesystem(ctx: DoctorContext) -> []CheckResult {
+    let mut results: []CheckResult = []
+
+    match ctx.config_dir {
+        ok dir => {
+            results.push(check_config_dir(dir))
+            results.push(check_temp_files(dir))
+        }
+        err message => {
+            results.push(
+                CheckResult.fail(
+                    "filesystem.config_dir", Category.Filesystem, "Configuration directory",
+                    message,
+                )
+                .with_remediation("Set XDG_CONFIG_HOME (or HOME / APPDATA on Windows)."))
+            results.push(CheckResult.skipped(
+                "filesystem.temp_files", Category.Filesystem, "Temporary files",
+                "Skipped because configuration directory is unavailable."))
+        }
+    }
+
+    results.push(check_project_config_perms(ctx.cwd + "/" + project.CONFIG_FILE))
+
+    let tmp = sys.fs.temp_dir()            // RECONCILE: std::env::temp_dir
+    if is_dir_following_symlinks(tmp) {
+        results.push(
+            CheckResult.pass(
+                "filesystem.temp_dir", Category.Filesystem, "System temporary directory",
+                "Accessible at " + tmp + ".",
+            )
+            .with_evidence("path", std.json.string(tmp)))
+    } else {
+        results.push(CheckResult.warning(
+            "filesystem.temp_dir", Category.Filesystem, "System temporary directory",
+            "Temporary directory " + tmp + " is not available."))
+    }
+
+    results
+}
+
+fn check_config_dir(dir: String) -> CheckResult {
+    match sys.fs.symlink_metadata(dir) {
+        err e if sys.fs.is_not_found(e) => CheckResult.pass(
+            "filesystem.config_dir", Category.Filesystem, "Configuration directory",
+            dir + " does not exist yet (will be created on sign-in).",
+        )
+        .with_evidence("path", std.json.string(dir))
+        .with_evidence("exists", std.json.bool(false)),
+        err e => CheckResult.fail(
+            "filesystem.config_dir", Category.Filesystem, "Configuration directory",
+            "Could not inspect " + dir + ": " + e),
+        ok meta if meta.is_symlink || !meta.is_dir => CheckResult.fail(
+            "filesystem.config_dir", Category.Filesystem, "Configuration directory",
+            dir + " is a symlink or not a directory.",
+        )
+        .with_evidence("path", std.json.string(dir))
+        .with_remediation("Replace it with a private directory owned by your user (mode 0700)."),
+        ok meta => {
+            let mode = meta.mode & 0o7777
+            if mode & 0o077 != 0 {
+                return CheckResult.warning(
+                    "filesystem.config_dir", Category.Filesystem, "Configuration directory",
+                    dir + " has mode " + util.format_mode_octal(mode) + "; expected 0700.",
+                )
+                .with_evidence("path", std.json.string(dir))
+                .with_evidence("mode", std.json.string(util.format_mode_octal(mode)))
+                .with_evidence("expected_mode", std.json.string("0700"))
+                .with_remediation("Run `aid doctor --fix` or `chmod 0700` on the directory.")
+                .with_repair(FIX_CONFIG_DIR_PERMISSIONS)
+            }
+            CheckResult.pass(
+                "filesystem.config_dir", Category.Filesystem, "Configuration directory",
+                dir + " (mode " + util.format_mode_octal(mode) + ").",
+            )
+            .with_evidence("path", std.json.string(dir))
+            .with_evidence("mode", std.json.string(util.format_mode_octal(mode)))
+        }
+    }
+}
+
+fn check_temp_files(dir: String) -> CheckResult {
+    let meta = match sys.fs.symlink_metadata(dir) {
+        ok m => m,
+        err _ => return CheckResult.pass(
+            "filesystem.temp_files", Category.Filesystem, "Temporary files",
+            "No leftover temporary files."),
+    }
+    if meta.is_symlink || !meta.is_dir {
+        return CheckResult.skipped(
+            "filesystem.temp_files", Category.Filesystem, "Temporary files",
+            "Skipped because configuration directory is not a regular directory.")
+    }
+    let entries = match sys.fs.list_dir(dir) {
+        ok items => items,
+        err _ => return CheckResult.warning(
+            "filesystem.temp_files", Category.Filesystem, "Temporary files",
+            "Could not list configuration directory."),
+    }
+    let mut temps: []String = []
+    for name in entries {
+        if name.ends_with(".tmp") { temps.push(name) }
+    }
+    if temps.is_empty() {
+        CheckResult.pass(
+            "filesystem.temp_files", Category.Filesystem, "Temporary files",
+            "No leftover temporary files.")
+    } else {
+        temps.sort()
+        CheckResult.warning(
+            "filesystem.temp_files", Category.Filesystem, "Temporary files",
+            temps.len().to_string() + " leftover *.tmp file(s) in configuration directory.",
+        )
+        .with_evidence("count", std.json.number(temps.len()))
+        .with_evidence("files", std.json.string(temps.join(", ")))
+        .with_remediation("Run `aid doctor --fix` or `aid cache clean --all`.")
+        .with_repair(CLEAN_STALE_TEMP_FILES)
+    }
+}
+
+fn check_project_config_perms(path: String) -> CheckResult {
+    match sys.fs.symlink_metadata(path) {
+        err e if sys.fs.is_not_found(e) => CheckResult.skipped(
+            "filesystem.project_config_permissions", Category.Filesystem,
+            "Project config permissions",
+            "No .aid.json in the current directory."),
+        err e => CheckResult.fail(
+            "filesystem.project_config_permissions", Category.Filesystem,
+            "Project config permissions",
+            "Could not inspect " + project.CONFIG_FILE + ": " + e),
+        ok meta if meta.is_symlink || !meta.is_file => CheckResult.fail(
+            "filesystem.project_config_permissions", Category.Filesystem,
+            "Project config permissions",
+            project.CONFIG_FILE + " is a symlink or not a regular file.",
+        )
+        .with_remediation("Replace .aid.json with a regular file."),
+        ok meta => {
+            let mode = meta.mode & 0o7777
+            if mode & 0o077 != 0 {
+                return CheckResult.warning(
+                    "filesystem.project_config_permissions", Category.Filesystem,
+                    "Project config permissions",
+                    project.CONFIG_FILE + " has mode " + util.format_mode_octal(mode) + "; expected 0600.",
+                )
+                .with_evidence("mode", std.json.string(util.format_mode_octal(mode)))
+                .with_evidence("expected_mode", std.json.string("0600"))
+                .with_remediation("Run `aid doctor --fix` or `chmod 0600 .aid.json`.")
+                .with_repair(FIX_PROJECT_CONFIG_PERMISSIONS)
+            }
+            CheckResult.pass(
+                "filesystem.project_config_permissions", Category.Filesystem,
+                "Project config permissions",
+                project.CONFIG_FILE + " (mode " + util.format_mode_octal(mode) + ").",
+            )
+            .with_evidence("mode", std.json.string(util.format_mode_octal(mode)))
+        }
+    }
+}
+
+// RECONCILE: Rust uses Path::is_dir() (follows symlinks).
+fn is_dir_following_symlinks(path: String) -> Bool {
+    match sys.fs.metadata(path) {
+        ok meta => meta.is_dir,
+        err _ => false,
+    }
+}

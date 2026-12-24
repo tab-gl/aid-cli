@@ -1,0 +1,115 @@
+// sys/io.blood — LOCALIZED std-I/O wrappers.
+//
+// RECONCILE: the exact names of Blood's std I/O primitives could not be
+// confirmed against the 0.0.19 docs in this sandbox (raw.githubusercontent.com
+// is blocked, only the GitHub API directory listing is reachable). Every call
+// into Blood's std is funnelled through this one file. The *logic* of the CLI
+// never touches std I/O directly, so reconciling these few functions against the
+// real compiler is the only work needed to compile the whole tree.
+//
+// Assumed surface (adjust to the installed std):
+//   std.io.println(s) / std.io.print(s) / std.io.eprintln(s) / std.io.eprint(s)
+//   std.io.stdout().write(bytes) / std.io.stderr().write(bytes)
+//   std.io.stdout().is_terminal() -> Bool / std.io.stderr().is_terminal() -> Bool
+//   std.io.stdin().read_line() -> String
+
+fn println(s: String) -> Unit {
+    std.io.println(s)
+}
+
+fn print(s: String) -> Unit {
+    std.io.print(s)
+}
+
+fn eprintln(s: String) -> Unit {
+    std.io.eprintln(s)
+}
+
+fn eprint(s: String) -> Unit {
+    std.io.eprint(s)
+}
+
+// Raw byte-exact writes (for ANSI / spinner control sequences).
+fn write_stdout(s: String) -> Unit {
+    std.io.stdout().write(s.as_bytes())
+}
+
+fn write_stderr(s: String) -> Unit {
+    std.io.stderr().write(s.as_bytes())
+}
+
+fn stdout_is_terminal() -> Bool {
+    std.io.stdout().is_terminal()
+}
+
+fn stderr_is_terminal() -> Bool {
+    std.io.stderr().is_terminal()
+}
+
+// Read one line from stdin, trimming the trailing newline. Returns "" on EOF.
+fn read_line() -> String {
+    let raw = std.io.stdin().read_line()
+    let n = raw.len()
+    if n > 0 && raw.byte_at(n - 1) == 10 {
+        return raw.slice(0, n - 1)
+    }
+    raw
+}
+
+// RECONCILE: non-destructive loopback probe — bind 127.0.0.1:<port>, then
+// immediately drop the listener (doctor configuration.callback_port check).
+// Returns the stringified bind error; classify with is_addr_in_use.
+fn tcp_bind_loopback(port: Int) -> Result<Unit, String> {
+    match std.net.tcp_bind("127.0.0.1", port) {
+        ok listener => {
+            std.net.drop_listener(listener)
+            Ok(())
+        }
+        err e => Err(e.to_string()),
+    }
+}
+
+fn is_addr_in_use(e: String) -> Bool {
+    // RECONCILE: match Blood's real error kind, not the message text.
+    e.contains("AddrInUse") || e.contains("address already in use")
+}
+
+// RECONCILE: advisory-file-lock probe (Rust: try_lock_exclusive via fs4/libc
+// flock). Acquires the lock non-blockingly and releases it immediately.
+// Ok(true) = acquired (lock was free); Ok(false) = held elsewhere; Err = probe failed.
+fn probe_lock_exclusive(path: String) -> Option<Bool> {
+    match std.io.probe_lock_exclusive(path) {
+        ok acquired => some(acquired),
+        err _ => none,
+    }
+}
+
+// ---- session-lock primitives (LOCAL ONLY; port of auth/token.rs flock use) -
+
+// RECONCILE: non-blocking flock(LOCK_EX|LOCK_NB) on an open descriptor.
+// Ok(true) = acquired; Ok(false) = held by another process.
+fn try_lock_exclusive(path: String) -> Result<Bool, String> {
+    match std.io.try_lock_exclusive(path) {
+        ok acquired => Ok(acquired),
+        err e => Err(e.to_string()),
+    }
+}
+
+// RECONCILE: release the flock and close the descriptor (LockGuard drop).
+fn unlock_and_close(path: String) -> Unit {
+    std.io.unlock_and_close(path)
+}
+
+// RECONCILE: open/create the lock file read+write with O_NOFOLLOW and mode;
+// verify it is a regular file (auth/token.rs open_lock_file).
+fn open_lock_file(path: String, mode: Int) -> Result<Unit, String> {
+    match std.fs.open_lock_file(path, mode) {
+        ok _ => Ok(()),
+        err e => Err(e.to_string()),
+    }
+}
+
+// RECONCILE: thread sleep (lock polling).
+fn sleep_ms(ms: Int) -> Unit {
+    std.sys.sleep_ms(ms)
+}

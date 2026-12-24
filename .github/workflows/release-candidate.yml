@@ -1,9 +1,10 @@
 name: Release Candidate
 
-# Publishes vX.Y.Z-rc.N tags as:
-# - GitHub prerelease (all 10 platform binaries + SHA256SUMS)
-# - npm @tab-gl/aid-cli under the `next` dist-tag (never `latest`)
-# - crates.io `aid-cli` prerelease version
+# Publishes vX.Y.Z-rc.N tags as a GitHub prerelease with all 10 platform
+# binaries + SHA256SUMS. Prereleases are not pushed to the download channels:
+# release-distribution.yml only runs on stable vX.Y.Z tags.
+# npm and crates.io publication were removed (npm deleted; aid-core is
+# internal-only and never published).
 
 on:
   push:
@@ -20,7 +21,7 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - id: check
         run: |
           set -euo pipefail
@@ -30,41 +31,99 @@ jobs:
             exit 1
           fi
           ver="${tag#v}"
-          crate_ver="$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)"
-          npm_ver="$(node -p "require('./npm/aid-cli/package.json').version")"
-          if [ "$ver" != "$crate_ver" ] || [ "$ver" != "$npm_ver" ]; then
-            echo "Version mismatch: tag=$ver cargo=$crate_ver npm=$npm_ver" >&2
+          crate_ver="$(grep -m1 'version = ' rust/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
+          if [ "$ver" != "$crate_ver" ]; then
+            echo "Version mismatch: tag=$ver cargo=$crate_ver" >&2
             exit 1
           fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
 
   ci:
-    name: CI, security audit, MSRV & all-target builds
+    name: CI gates (two toolchains, budgets, parity)
     needs: [verify-tag]
-    uses: ./.github/workflows/rust-v2.yml
-    with:
-      expect_version: ${{ needs.verify-tag.outputs.version }}
-      run_benchmarks: true
+    uses: ./.github/workflows/ci.yml
+
+  build-platforms:
+    name: build aid for ${{ matrix.triple }}
+    needs: [verify-tag]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - triple: x86_64-unknown-linux-gnu
+            zig_target: x86_64-linux-gnu
+            rust_target: x86_64-unknown-linux-gnu
+          - triple: aarch64-unknown-linux-gnu
+            zig_target: aarch64-linux-gnu
+            rust_target: aarch64-unknown-linux-gnu
+          - triple: armv7-unknown-linux-gnueabihf
+            zig_target: arm-linux-gnueabihf
+            rust_target: armv7-unknown-linux-gnueabihf
+          - triple: x86_64-pc-windows-gnu
+            zig_target: x86_64-windows-gnu
+            rust_target: x86_64-pc-windows-gnu
+          - triple: aarch64-pc-windows-gnu
+            zig_target: aarch64-windows-gnu
+            rust_target: aarch64-pc-windows-gnu
+          - triple: aarch64-apple-darwin
+            zig_target: aarch64-macos-gnu
+            rust_target: aarch64-apple-darwin
+          - triple: x86_64-apple-darwin
+            zig_target: x86_64-macos-gnu
+            rust_target: x86_64-apple-darwin
+          - triple: aarch64-linux-android
+            zig_target: aarch64-linux-android
+            rust_target: aarch64-linux-android
+          - triple: armv7-linux-androideabi
+            zig_target: arm-linux-android
+            rust_target: armv7-linux-androideabi
+          - triple: x86_64-linux-android
+            zig_target: x86_64-linux-android
+            rust_target: x86_64-linux-android
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchains
+        run: |
+          pip install --break-system-packages ziglang==0.14.1
+          rustup toolchain install 1.88.0 --profile minimal
+          rustup default 1.88.0
+          rustup target add ${{ matrix.rust_target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Build core staticlib (${{ matrix.rust_target }})
+        working-directory: rust
+        run: cargo build -p aid-core --release --target ${{ matrix.rust_target }}
+      - name: Build aid (${{ matrix.zig_target }})
+        run: |
+          cd shell
+          python3 -m ziglang build -Drelease -Dcore=true -Dtarget=${{ matrix.zig_target }} \
+            -Dcpu=baseline -Dcore-path=../rust/target/${{ matrix.rust_target }}/release/libaid_core.a
+      - name: Upload platform binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: aid-${{ matrix.triple }}
+          path: shell/zig-out/bin/aid*
+          retention-days: 3
 
   publish-github:
-    name: create GitHub prerelease
-    needs: [verify-tag, ci]
+    name: create GitHub prerelease + SHA256SUMS
+    needs: [verify-tag, ci, build-platforms]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
           pattern: aid-*
           path: dist
+          merge-multiple: true
       - name: Stage and verify release assets
-        run: bash .github/scripts/stage_release.sh dist release npm/aid-cli --expect-version "${{ needs.verify-tag.outputs.version }}"
+        run: bash .github/scripts/stage_release.sh dist release --expect-version "${{ needs.verify-tag.outputs.version }}"
       - name: Create GitHub prerelease
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@v2
         with:
           prerelease: true
           name: "Ace ID CLI ${{ github.ref_name }}"
@@ -72,50 +131,6 @@ jobs:
             release/aid-*
             release/SHA256SUMS
           body: |
-            Release candidate `${{ github.ref_name }}` of the Ace ID CLI (`@tab-gl/aid-cli` / `aid-cli`).
-
-            - **npm (`next` dist-tag):** `npm install -g @tab-gl/aid-cli@next`
-            - **Cargo:** `cargo install aid-cli --version ${{ needs.verify-tag.outputs.version }}`
-            - **Direct binaries:** 10 targets (Linux x64/arm64/armv7, Windows x64/arm64, macOS arm64/x64, Android Termux arm64/armv7/x64) with `SHA256SUMS`.
+            Ace ID CLI prerelease `${{ github.ref_name }}` — static binaries for 10 targets with `SHA256SUMS`.
 
             Verify downloads with `sha256sum -c SHA256SUMS --ignore-missing`.
-
-  publish-npm:
-    name: publish @tab-gl/aid-cli to npm (next)
-    needs: [verify-tag, ci, publish-github]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          registry-url: https://registry.npmjs.org/
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: aid-*
-          path: dist
-      - name: Stage and verify npm package
-        run: bash .github/scripts/stage_release.sh dist release npm/aid-cli --expect-version "${{ needs.verify-tag.outputs.version }}"
-      - name: Publish prerelease to npm
-        working-directory: npm/aid-cli
-        run: npm publish --access public --tag next
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-  publish-cargo:
-    name: publish aid-cli to crates.io (prerelease)
-    needs: [verify-tag, ci, publish-github]
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: rust
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - name: Publish to crates.io
-        run: cargo publish --locked
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

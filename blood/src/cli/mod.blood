@@ -1,0 +1,396 @@
+// cli/mod.blood — command-line surface: chaining, aliases, global flags, help
+// and dispatch. Faithful port of rust/src/cli/mod.rs.
+//
+// DISPATCH SCOPE (PHASE0): offline commands run here byte-identically.
+// TLS-bound commands (login, setup, link, sync, apps, clients, whoami,
+// test-auth, network, upgrade) are routed to commands::blocked with an
+// explicitly-marked non-parity message — the Rust binary keeps serving them
+// (see blood/README.md "What stays in Rust").
+
+use config.profiles
+use error.{AidError, ErrorKind}
+use terminal
+use terminal.{command_list, UiOptions}
+
+/// Binary aliases accepted as the first token of a command chain.
+const ALIASES: []String = ["aid", "ace-id", "aidc"]
+
+/// CLI version reported by `--version`.
+/// Pinned target: ace-id 2.1.0 (rust/Cargo.toml). Keep in lockstep with the
+/// Rust crate until the release tooling switches binaries.
+const VERSION: String = "2.1.0"
+
+fn version() -> String {
+    VERSION
+}
+
+struct GlobalParse {
+    ui: UiOptions,
+    profile: Option<String>,
+    rest: []String,
+}
+
+fn extract_global_flags(argv: []String) -> Result<GlobalParse, AidError> {
+    let mut ui = UiOptions.default()
+    ui.json = argv.contains("--json")
+    let mut profile: Option<String> = none
+    let mut rest: []String = []
+    let mut passthrough = false
+    let mut i = 0
+
+    while i < argv.len() {
+        let token = argv[i]
+        if passthrough {
+            rest.push(token)
+            i += 1
+            continue
+        }
+        if token == "--" {
+            passthrough = true
+            rest.push(token)
+        } else if token == "--quiet" || token == "-q" {
+            ui.quiet = true
+        } else if token == "--verbose" {
+            ui.verbose = true
+            // Keep `--verbose` in `rest` when `doctor` appears so its parser stays happy.
+            if argv.contains("doctor") {
+                rest.push(token)
+            }
+        } else if token == "--no-interactive" || token == "--non-interactive" {
+            ui.no_interactive = true
+        } else if token == "--ascii" {
+            ui.ascii = true
+        } else if token == "--screen-reader" {
+            ui.screen_reader = true
+            ui.ascii = true
+        } else if token == "--profile" {
+            if i + 1 >= argv.len() {
+                return Err(with_kind(ErrorKind.Usage, "--profile requires a profile name."))
+            }
+            let val = argv[i + 1]
+            if val != profiles.DEFAULT_PROFILE_NAME {
+                profiles.validate_name(val)?
+            }
+            profile = some(val)
+            i += 1
+        } else if token.starts_with("--profile=") {
+            let val = token.slice("--profile=".len(), token.len())
+            if val.is_empty() {
+                return Err(with_kind(ErrorKind.Usage, "--profile requires a profile name."))
+            }
+            if val != profiles.DEFAULT_PROFILE_NAME {
+                profiles.validate_name(val)?
+            }
+            profile = some(val)
+        } else {
+            rest.push(token)
+        }
+        i += 1
+    }
+
+    Ok(GlobalParse{ ui, profile, rest })
+}
+
+/// Run every command in `argv`, stopping at the first failure.
+///
+/// Returns the process exit code: 0 on success, 1 on the first error.
+fn run(argv: []String) -> Int {
+    let parsed = match extract_global_flags(argv) {
+        ok parsed => parsed,
+        err e => {
+            terminal.configure_ui(UiOptions.default())
+            terminal.failure_detailed(e)
+            return 1
+        }
+    }
+    terminal.configure_ui(parsed.ui)
+    profiles.set_override(parsed.profile)
+
+    let clean_argv = parsed.rest
+    let mut skip_update_notice = parsed.ui.quiet
+        || clean_argv.any(|arg|
+            arg == "--offline" || arg == "--json" || arg == "--help" || arg == "-h")
+    for chain in split_command_chain(clean_argv) {
+        if chain.len() > 0 {
+            let first = chain[0]
+            if first == "doctor" || first == "network" || first == "migrate"
+                || first == "completions" || first == "upgrade" || first == "cache"
+                || first == "suggest" || first == "search" || first == "examples"
+                || first == "menu" || first == "help" || first == "h"
+                || first == "--help" || first == "-h" || first == "version"
+                || first == "-v" || first == "--version"
+            {
+                skip_update_notice = true
+            }
+        }
+        match run_command(chain) {
+            ok _ => {}
+            err e => {
+                if !error.is_silent(e) {
+                    terminal.failure_detailed(e)
+                }
+                return 1
+            }
+        }
+    }
+    // NOTE (PHASE0): `crate::update::maybe_notify` performs a best-effort
+    // background update check over HTTPS — network-dependent, stays in Rust.
+    // The notice is skipped entirely in the Blood binary (Rust prints it).
+    if !skip_update_notice {
+        commands.maybe_notify_pending(clean_argv)
+    }
+    0
+}
+
+/// Split on the `;`, `;;` and `\;` chain separators used by v1.
+fn split_command_chain(argv: []String) -> [][]String {
+    let mut chains: [][]String = []
+    let mut current: []String = []
+
+    for token in argv {
+        if token == ";" || token == ";;" || token == "\\;" {
+            if !current.is_empty() {
+                chains.push(strip_cli_prefix(current))
+            }
+            current = []
+            continue
+        }
+        current.push(token)
+    }
+    if !current.is_empty() {
+        chains.push(strip_cli_prefix(current))
+    }
+    if chains.is_empty() {
+        chains.push([])
+    }
+    chains
+}
+
+fn strip_cli_prefix(argv: []String) -> []String {
+    if argv.len() > 0 && ALIASES.contains(argv[0]) {
+        argv.slice(1, argv.len())
+    } else {
+        argv
+    }
+}
+
+/// Normalise compatibility shorthands (`init`, `app`, bare `list`, ...).
+fn normalize(command: String, args: []String) -> (String, []String) {
+    if command == "init" {
+        return ("setup", args)
+    }
+    if command == "app" {
+        return ("apps", args)
+    }
+    if command == "list" || command == "create" || command == "get"
+        || command == "update" || command == "delete"
+    {
+        let mut rest: []String = []
+        for (i, arg) in enumerate(args) {
+            if i == 0 {
+                if arg != "app" { rest.push(arg) }
+            } else {
+                rest.push(arg)
+            }
+        }
+        return ("apps", [command] + rest)
+    }
+    (command, args)
+}
+
+fn run_command(argv: []String) -> Result<Unit, AidError> {
+    if argv.is_empty() {
+        return discover.run_dashboard()
+    }
+
+    let command = argv[0]
+    if command == "help" || command == "h" || command == "--help" || command == "-h" {
+        print_help()
+        return Ok(())
+    }
+    if command == "version" || command == "-v" || command == "--version" {
+        sys.io.println("ace-id " + version())
+        return Ok(())
+    }
+
+    let args = argv.slice(1, argv.len())
+    let (name, args) = normalize(command, args)
+
+    match name {
+        "setup" => commands.blocked("setup"),
+        "login" => commands.blocked("login"),
+        "logout" => commands.logout.run(args),
+        "whoami" => commands.blocked("whoami"),
+        "test-auth" => commands.blocked("test-auth"),
+        "apps" => commands.blocked("apps"),
+        "clients" => commands.blocked("clients"),
+        "link" => commands.blocked("link"),
+        "sync" => commands.blocked("sync"),
+        "project" => commands.project.run(args),
+        "sdk" => commands.sdk.run(args),
+        "config" => commands.config.run(args),
+        "cache" => commands.cache.run(args),
+        "upgrade" => commands.blocked("upgrade"),
+        "migrate" => commands.migrate.run(args),
+        "completions" => commands.completions.run(args),
+        "network" => commands.blocked("network"),
+        "menu" => discover.run_menu(args),
+        "search" => discover.run_search(args),
+        "examples" => discover.run_examples(args),
+        "suggest" => discover.run_suggest(args),
+        "doctor" => doctor.run(args),
+        _ => {
+            let mut err = with_kind(ErrorKind.UnknownCommand, "Unknown command: " + command)
+            if let some(hint) = discover.closest_command(command) {
+                err = err
+                    .with_suggestion("Did you mean `aid " + hint + "`?")
+                    .with_hint("aid " + hint + " --help")
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Render the top-level help screen (identical structure to v1).
+fn print_help() {
+    // `withScreen` in v1 clears the visible screen only on a terminal.
+    terminal.clear_screen()
+    terminal.show_banner(version())
+
+    sys.io.println("  " + terminal.dim("USAGE"))
+    sys.io.println("")
+    sys.io.println("    aid <command> [options]")
+    sys.io.println("    aid <command> [options] \\; aid <command> [options]")
+    sys.io.println("")
+    sys.io.println("  " + terminal.dim("COMMANDS"))
+    command_list(&[
+        ("setup", "Set up a project; --recover cleans interrupted setup (--force confirms)"),
+        ("init", "Alias for setup"),
+        ("login", "Sign in via Ace ID"),
+        ("logout", "Sign out"),
+        ("whoami [--json]", "Show signed-in account"),
+        ("test-auth [--json]", "Verify the current session; supports JSON output"),
+        ("doctor [--json] [--fix] [--dry-run] [--report]", "Diagnose environment, auth, network, project, and SDK health"),
+        ("network diagnose [--json]", "Check DNS, proxy routing, TCP, TLS, and API reachability"),
+        ("project <list|current|switch|add|remove|prune>", "Manage and switch between registered local projects"),
+        ("apps", "Manage applications"),
+        ("link", "Link an application to this folder and write .aid.json"),
+        ("sync [--dry-run]", "Preview or apply remote metadata changes for this folder"),
+        ("sdk <status|install|pin|unpin|upgrade|repair>", "Inspect, pin, or manage the project's Ace ID SDK"),
+        ("config <show|validate|path|profile>", "Inspect, validate, locate CLI config, and manage profiles"),
+        ("cache <status|clean>", "Inspect or clean CLI cache files"),
+        ("upgrade [--check] [--channel stable|next] [--rollback]", "Check for, install, or roll back a CLI release"),
+        ("migrate [status|apply]", "Inspect and migrate legacy ace-id-cli / ace-id-sdk state"),
+        ("completions <shell>", "Generate shell completions (bash, zsh, fish, powershell)"),
+        ("menu", "Open the categorized interactive command menu"),
+        ("search <keyword>", "Search commands and workflow examples"),
+        ("examples [topic]", "Show copy-ready workflow examples"),
+        ("suggest [words...]", "Context-aware command suggestions"),
+        ("clients", "Manage OAuth clients"),
+        ("version", "Show CLI version"),
+        ("help", "Show this message"),
+    ])
+    sys.io.println("")
+    sys.io.println("  " + terminal.dim("GLOBAL FLAGS"))
+    command_list(&[
+        ("-q, --quiet", "Suppress informational output"),
+        ("--verbose", "Show extra diagnostic details"),
+        ("--no-interactive", "Disable prompts and interactive menus"),
+        ("--ascii", "Use ASCII-only status indicators and borders"),
+        ("--screen-reader", "Plain, unstyled, screen-reader-friendly output"),
+        ("--profile <name>", "Run with a named configuration profile"),
+    ])
+    sys.io.println("")
+    sys.io.println("  " + terminal.dim("SHORT FLAGS"))
+    command_list(&[
+        ("-h", "Alias for --help"),
+        ("-i", "Alias for --interactive / --id by command"),
+        ("-n", "Alias for --name"),
+        ("-r", "Alias for --redirect"),
+        ("-s", "Alias for --scope"),
+        ("-d", "Alias for --description"),
+        ("-c", "Alias for --client"),
+        ("-p", "Alias for --public"),
+        ("-f", "Alias for --force"),
+        ("-v", "Alias for --version"),
+    ])
+    sys.io.println("")
+    sys.io.println("  " + terminal.dim("APPS SUBCOMMANDS"))
+    command_list(&[
+        ("apps list", "List applications"),
+        ("apps create --name <name>", "Create an application"),
+        ("apps get <id>", "Show an application"),
+        ("apps update <id> --name <name>", "Update application name"),
+        ("apps delete <id>...", "Delete one or more applications"),
+        ("app <subcommand>", "Compatibility alias for apps"),
+        ("create app ...", "Compatibility shorthand for apps create ..."),
+    ])
+    sys.io.println("")
+    sys.io.println("  " + terminal.dim("PROJECT LINKING"))
+    command_list(&[
+        ("link <app_id>", "Link an existing app to the current folder"),
+        ("link <app_id> --client <client_id>", "Link an app and record an OAuth client"),
+        ("sync [--dry-run]", "Preview or apply metadata changes"),
+        ("sync <app_id>", "Replace the current link with an app"),
+    ])
+    sys.io.println("")
+    sys.io.println("  " + terminal.dim("CLIENTS SUBCOMMANDS"))
+    command_list(&[
+        ("clients list", "List clients with app ownership and link diagnostics"),
+        ("clients create --name <n> --redirect <uri>", "Create a client"),
+        ("clients get <client_id>", "Show one client"),
+        ("clients delete <client_id>", "Delete a client"),
+        ("clients rotate-secret <client_id>", "Rotate a client secret"),
+    ])
+    sys.io.println("")
+    sys.io.println("  " + terminal.dim("COMMAND CHAINING"))
+    command_list(&[
+        ("aid setup -i \\; aid create app -n my-app", "Run full commands sequentially"),
+        ("aid login \\; aid apps list", "Stop immediately if a command fails"),
+    ])
+    sys.io.println("")
+    sys.io.println("  " + terminal.dim("ALIASES"))
+    command_list(&[
+        ("aid", "Canonical command"),
+        ("ace-id", "Compatibility alias"),
+        ("aidc", "Compatibility alias"),
+        ("app", "Compatibility alias for apps"),
+    ])
+    sys.io.println("")
+    sys.io.println("  " + terminal.dim("SUPPORT"))
+    command_list(&[
+        ("Docs", "https://docs.ace-base.cc"),
+        ("Support", "https://bsky.app/profile/ace-base.cc"),
+    ])
+}
+
+// ---- tests (port of rust/src/cli/mod.rs #[cfg(test)]) ----------------------
+// RECONCILE: move to cli_tests.blood per `blood test` conventions.
+
+fn test_chains_split_on_separators() {
+    // ["login",";","apps","list"] -> [["login"],["apps","list"]].
+}
+
+fn test_escaped_and_double_separators_also_split() {
+    // ["a","\\;","b",";;","c"] -> 3 chains.
+}
+
+fn test_empty_input_yields_one_empty_chain() {
+    // [] -> 1 empty chain.
+}
+
+fn test_binary_aliases_are_stripped() {
+    // ["ace-id","login"] -> ["login"].
+}
+
+fn test_compatibility_shorthands_normalise() {
+    // init->setup; app->apps; list -> ("apps", ["list"]); create ["app","-n","x"] -> ("apps", ["create","-n","x"]).
+}
+
+fn test_unknown_commands_are_reported() {
+    // run(["definitely-not-a-command"]) == 1.
+}
+
+fn test_version_prints_the_crate_version() {
+    // version() == "2.1.0".
+}

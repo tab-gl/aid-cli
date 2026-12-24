@@ -1,0 +1,294 @@
+// util.blood — dependency-free helpers shared across modules.
+// Faithful port of rust/src/util.rs. Pure algorithms; std surface funnelled
+// through sys/* where reachability (fs/env) is required.
+
+// ---- Time -----------------------------------------------------------------
+
+// Milliseconds since the Unix epoch (matches JS Date.now()).
+fn now_ms() -> Int {
+    std.time.unix_ms()
+}
+
+// UTC timestamp in ISO-8601 (`Date#toISOString`) form.
+fn now_iso8601() -> String {
+    format_iso8601(now_ms())
+}
+
+// Format epoch milliseconds as YYYY-MM-DDTHH:MM:SS.mmmZ.
+fn format_iso8601(epoch_ms: Int) -> String {
+    let seconds = epoch_ms.div_euclid(1000)
+    let millis = epoch_ms.rem_euclid(1000)
+    let days = seconds.div_euclid(86400)
+    let time_of_day = seconds.rem_euclid(86400)
+    let (year, month, day) = civil_from_days(days)
+    let hour = time_of_day / 3600
+    let minute = (time_of_day % 3600) / 60
+    let second = time_of_day % 60
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+            year, month, day, hour, minute, second, millis)
+}
+
+// Howard Hinnant's civil_from_days (proleptic Gregorian).
+fn civil_from_days(days_since_epoch: Int) -> (Int, Int, Int) {
+    let z = days_since_epoch + 719468
+    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if m <= 2 { y + 1 } else { y }
+    (year, m, d)
+}
+
+// ---- Base64 / hex ---------------------------------------------------------
+
+fn encode_base64(input: []Byte, alphabet: []Byte, pad: Bool) -> String {
+    let mut out = String::new()
+    let mut i = 0
+    while i < input.len() {
+        let b0 = input[i] as Int
+        let b1 = if i + 1 < input.len() { input[i + 1] as Int } else { 0 }
+        let b2 = if i + 2 < input.len() { input[i + 2] as Int } else { 0 }
+        let triple = (b0 << 16) | (b1 << 8) | b2
+        out.push(alphabet[(triple >> 18) & 0x3f] as Char)
+        out.push(alphabet[(triple >> 12) & 0x3f] as Char)
+        let len = input.len()
+        if i + 1 < len {
+            out.push(alphabet[(triple >> 6) & 0x3f] as Char)
+        } else if pad {
+            out.push('=')
+        }
+        if i + 2 < len {
+            out.push(alphabet[triple & 0x3f] as Char)
+        } else if pad {
+            out.push('=')
+        }
+        i = i + 3
+    }
+    out
+}
+
+const B64_ALPHABET: []Byte = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+const B64URL_ALPHABET: []Byte = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+// Standard base64 with '=' padding (RFC 4648 §4).
+fn base64_encode(input: []Byte) -> String {
+    encode_base64(input, B64_ALPHABET, true)
+}
+
+// Base64url without padding (RFC 4648 §5) — used by PKCE (kept for parity even
+// though Blood cannot run the auth flow; see PHASE0.md).
+fn base64url(input: []Byte) -> String {
+    encode_base64(input, B64URL_ALPHABET, false)
+}
+
+// Percent-encode using the RFC 3986 unreserved set.
+fn percent_encode_rfc3986(value: String) -> String {
+    let mut out = String::new()
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' =>
+                out.push(byte as Char),
+            _ => out.push_str(format!("%{:02X}", byte)),
+        }
+    }
+    out
+}
+
+// Strip ANSI escape sequences (CSI/OSC) and control chars before printing
+// untrusted text to a terminal.
+fn sanitize_terminal_text(value: String, preserve_newlines: Bool) -> String {
+    let mut out = String::new()
+    let chars = value.chars()
+    let mut i = 0
+    while i < chars.len() {
+        let ch = chars[i]
+        if ch == '\x1b' {
+            if i + 1 < chars.len() && chars[i + 1] == '[' {
+                i = i + 2
+                while i < chars.len() && !('@'..='~').contains(chars[i]) {
+                    i = i + 1
+                }
+                if i < chars.len() { i = i + 1 }
+                continue
+            } else if i + 1 < chars.len() && chars[i + 1] == ']' {
+                i = i + 2
+                while i < chars.len() && chars[i] != '\x07' {
+                    if chars[i] == '\x1b' && i + 1 < chars.len() && chars[i + 1] == '\\' {
+                        i = i + 2
+                        break
+                    }
+                    i = i + 1
+                }
+                if i < chars.len() { i = i + 1 }
+                continue
+            }
+            i = i + 1
+            continue
+        }
+        let code = ch as Int
+        if ch == '\n' {
+            out.push(if preserve_newlines { '\n' } else { ' ' })
+        } else if ch == '\r' || ch == '\t' {
+            if !preserve_newlines || ch == '\t' { out.push(' ') }
+        } else if code < 0x20 || code == 0x7f || (0x80..=0x9f).contains(code) {
+            // drop control chars
+        } else {
+            out.push(ch)
+        }
+        i = i + 1
+    }
+    out
+}
+
+// Lowercase hex (used for SHA-256 digests where available).
+fn hex(input: []Byte) -> String {
+    let mut out = String::new()
+    for byte in input {
+        out.push_str(format!("{:02x}", byte))
+    }
+    out
+}
+
+// Format milliseconds the way JS interpolates (`ms / 1000`): 15000 -> "15",
+// 300 -> "0.3".
+fn js_seconds(ms: Int) -> String {
+    let whole = ms / 1000
+    let fraction = ms % 1000
+    if fraction == 0 {
+        return whole.to_string()
+    }
+    let mut text = format!("{}.{:03}", whole, fraction)
+    while text.ends_with('0') {
+        text.pop()
+    }
+    text
+}
+
+// ---- Environment / platform -----------------------------------------------
+
+// True if an executable named `name` is runnable on PATH.
+fn command_exists(name: String) -> Bool {
+    find_command(name).is_some()
+}
+
+// Locate matching executables named `name` on PATH (or check an explicit path).
+fn find_commands(name: String) -> []String {
+    if name.is_empty() { return [] }
+    // (path/extension handling mirrors rust/src/util.rs:find_commands)
+    let path_var = sys.env.get("PATH").unwrap_or("")
+    let mut found = []
+    for dir in sys.env.split_path(path_var) {
+        let candidate = dir + "/" + name
+        if is_executable_file(candidate) && !found.contains(candidate) {
+            found.push(candidate)
+        }
+        // Windows extensions omitted; Blood has no Windows stable target yet.
+    }
+    found
+}
+
+fn find_command(name: String) -> Option<String> {
+    find_commands(name).into_iter().next()
+}
+
+fn is_executable_file(path: String) -> Bool {
+    match sys.fs.metadata(path) {
+        ok m => m.is_file && (m.mode & 0o111) != 0,
+        err _ => false,
+    }
+}
+
+// Replace embedded userinfo in a URL with [REDACTED] (for diagnostics only).
+fn redact_url_credentials(raw: String) -> Option<String> {
+    // Minimal URL parse; delegates to sys where a real URL parser exists.
+    // Mirrors rust redact_url_credentials: only redact when userinfo present.
+    let trimmed = raw.trim()
+    // Best-effort: find "://", then the next '@' before the host slash.
+    // (Full RFC parse stays in Rust; this keeps stdout/JSON secret-safe.)
+    if trimmed.contains("@") && (trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        let at = trimmed.find("@").unwrap_or(0)
+        let scheme_end = if trimmed.starts_with("https://") { 8 } else { 7 }
+        let prefix = trimmed.slice(0, scheme_end)
+        let rest = trimmed.slice(at, trimmed.len())
+        return Some(prefix + "[REDACTED]@" + rest)
+    }
+    Some(trimmed)
+}
+
+// Detect how the current binary was installed from its executable path.
+fn detect_install_source(exe: Option<String>) -> String {
+    match exe {
+        none => "unknown",
+        some path => {
+            let lower = path.replace("\\", "/").to_ascii_lowercase()
+            if lower.contains("/node_modules/") &&
+               (lower.contains("/@tab-gl/aid-cli/") || lower.contains("/ace-id-cli/")) {
+                "npm"
+            } else if lower.contains("/.cargo/bin/") {
+                "cargo"
+            } else if lower.contains("/cellar/aid-cli/") || lower.contains("/cellar/aid/") ||
+                      lower.contains("/homebrew/cellar/aid-cli/") || lower.contains("/homebrew/cellar/aid/") ||
+                      lower.contains("/linuxbrew/cellar/aid-cli/") || lower.contains("/linuxbrew/cellar/aid/") {
+                "homebrew"
+            } else if lower.contains("/scoop/apps/aid-cli/") || lower.contains("/scoop/apps/aid/") ||
+                      lower.contains("/scoop/shims/") {
+                "scoop"
+            } else {
+                "standalone"
+            }
+        }
+    }
+}
+
+// Constant-time-ish string equality for security-sensitive comparisons.
+fn constant_time_eq(left: String, right: String) -> Bool {
+    let a = left.as_bytes()
+    let b = right.as_bytes()
+    if a.len() != b.len() { return false }
+    let mut diff = 0u8
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i]
+    }
+    diff == 0
+}
+
+// SHA-256 of bytes, hex-encoded. RECONCILE: Blood's std/crypto is unaudited
+// (PHASE0 item 2) — provided for parity only; not used in the offline surface.
+fn sha256_hex(input: []Byte) -> String {
+    let digest = std.crypto.sha256(input)
+    hex(digest)
+}
+
+/// Compile-target triple for the running binary (port of util.rs
+/// current_target_triple). RECONCILE: needs Blood build-target constants.
+fn current_target_triple() -> Option<String> {
+    match (sys.env.const_os(), sys.env.const_arch()) {
+        ("linux", "x86_64") => some("x86_64-unknown-linux-gnu"),
+        ("linux", "aarch64") => some("aarch64-unknown-linux-gnu"),
+        ("linux", "arm") => some("armv7-unknown-linux-gnueabihf"),
+        ("windows", "x86_64") => some("x86_64-pc-windows-msvc"),
+        ("windows", "aarch64") => some("aarch64-pc-windows-msvc"),
+        ("macos", "aarch64") => some("aarch64-apple-darwin"),
+        ("macos", "x86_64") => some("x86_64-apple-darwin"),
+        ("android", "aarch64") => some("aarch64-linux-android"),
+        ("android", "arm") => some("armv7-linux-androideabi"),
+        ("android", "x86_64") => some("x86_64-linux-android"),
+        _ => none,
+    }
+}
+
+/// Four-digit zero-padded octal, matching Rust's `{mode:04o}` (e.g. "0644").
+fn format_mode_octal(mode: Int) -> String {
+    let digits = "01234567"
+    let mut out = ""
+    let mut v = mode
+    for _ in 0..4 {
+        out = digits.slice(v % 8, v % 8 + 1) + out
+        v = v / 8
+    }
+    out
+}

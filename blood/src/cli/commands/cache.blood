@@ -1,0 +1,239 @@
+// cli/commands/cache.blood — inspect and safely clean supported CLI cache files.
+// Faithful port of rust/src/cli/commands/cache.rs.
+//
+// Strictly operates on `update-check.json` and leftover `*.tmp` files inside
+// `<config_dir>/aidc`. Never deletes `tokens.json`, `tokens.json.lock`, or `.aid.json`.
+
+use config.paths
+use terminal.{bold, dim, json_output, success, warn, format_bytes, info}
+use update.CACHE_FILE
+
+const USAGE: String = "Usage: aid cache <status|clean> [options]"
+
+fn run(argv: []String) -> Result<Unit, AidError> {
+    if argv.is_empty() {
+        print_help()
+        return Err(new_error(USAGE))
+    }
+    let first = argv[0]
+    if first == "--help" || first == "-h" || first == "help" {
+        print_help()
+        return Ok(())
+    }
+    let rest = argv.slice(1, argv.len())
+    if first == "status" {
+        run_status(rest)
+    } else if first == "clean" {
+        run_clean(rest)
+    } else {
+        Err(new_error("Unknown cache subcommand: " + first + "\n" + USAGE))
+    }
+}
+
+fn print_help() {
+    sys.io.println(
+        "{USAGE}\n\n" +
+        "SUBCOMMANDS\n" +
+        "  status [--json]                     Show cache entries and byte sizes\n" +
+        "  clean [--update] [--all] [--dry-run] [--json]\n" +
+        "                                      Remove cached files (never removes tokens or .aid.json)")
+}
+
+struct CacheEntry {
+    name: String,
+    kind: String,
+    path: String,
+    bytes: Int,
+    is_symlink: Bool,
+}
+
+fn collect_entries() -> Result<(String, []CacheEntry), AidError> {
+    let dir = paths.config_dir()?
+    let mut entries: []CacheEntry = []
+    let names = match sys.fs.list_dir(dir) {
+        ok items => items,
+        err e if sys.fs.is_not_found(e) => return Ok((dir, entries)),
+        err e => {
+            return Err(new_error(
+                "Could not inspect cache directory " + dir + ": " + e))
+        }
+    }
+
+    for name in names {
+        let kind = if name == CACHE_FILE {
+            "update"
+        } else if name.ends_with(".tmp") && name != "tokens.json" && name != "tokens.json.lock" {
+            "temp"
+        } else {
+            continue
+        }
+        let path = dir + "/" + name
+        match sys.fs.symlink_metadata(path) {
+            ok meta => {
+                entries.push(CacheEntry{
+                    name,
+                    kind,
+                    path,
+                    bytes: if meta.is_file { meta.len } else { 0 },
+                    is_symlink: meta.is_symlink,
+                })
+            }
+            err _ => {}
+        }
+    }
+    entries.sort_by(|a, b| a.name < b.name)
+    Ok((dir, entries))
+}
+
+fn run_status(argv: []String) -> Result<Unit, AidError> {
+    let mut as_json = false
+    for arg in argv {
+        if arg == "--help" || arg == "-h" {
+            sys.io.println("Usage: aid cache status [--json]")
+            return Ok(())
+        } else if arg == "--json" {
+            as_json = true
+        } else {
+            return Err(new_error(
+                "Unknown flag for `aid cache status`: " + arg
+                + "\nUsage: aid cache status [--json]"))
+        }
+    }
+
+    let (dir, entries) = collect_entries()?
+    let mut total_bytes = 0
+    for e in entries {
+        total_bytes += e.bytes
+    }
+
+    if as_json {
+        let mut items = std.json.array_new()
+        for e in entries {
+            let mut obj = std.json.object_new()
+            std.json.object_set(obj, "name", std.json.string(e.name))
+            std.json.object_set(obj, "kind", std.json.string(e.kind))
+            std.json.object_set(obj, "bytes", std.json.number(e.bytes))
+            std.json.object_set(obj, "symlink", std.json.bool(e.is_symlink))
+            std.json.array_push(items, std.json.value_from_object(obj))
+        }
+        let mut out = std.json.object_new()
+        std.json.object_set(out, "schema_version", std.json.number(1))
+        std.json.object_set(out, "directory", std.json.string(dir))
+        std.json.object_set(out, "total_bytes", std.json.number(total_bytes))
+        std.json.object_set(out, "entries", std.json.value_from_array(items))
+        json_output(std.json.value_from_object(out))
+        return Ok(())
+    }
+
+    sys.io.println(bold("Ace ID CLI Cache"))
+    sys.io.println("  " + padded12(dim("Directory:")) + " " + dir)
+    sys.io.println("  " + padded12(dim("Entries:")) + " " + entries.len().to_string()
+        + " (" + format_bytes(total_bytes) + ")")
+    for entry in entries {
+        let suffix = if entry.is_symlink { " [symlink]" } else { "" }
+        sys.io.println("    - " + entry.name + " (" + entry.kind + ", "
+            + entry.bytes.to_string() + " bytes)" + suffix)
+    }
+    Ok(())
+}
+
+// RECONCILE: Rust formats `  {:<12} ` — pad the label cell to 12 visible chars.
+fn padded12(label: String) -> String {
+    let width = terminal.visible_len(label)
+    let mut out = label
+    let mut i = width
+    while i < 12 {
+        out = out + " "
+        i += 1
+    }
+    out
+}
+
+fn run_clean(argv: []String) -> Result<Unit, AidError> {
+    let mut only_update = false
+    let mut all = false
+    let mut dry_run = false
+    let mut as_json = false
+    for arg in argv {
+        if arg == "--help" || arg == "-h" {
+            sys.io.println("Usage: aid cache clean [--update] [--all] [--dry-run] [--json]")
+            return Ok(())
+        } else if arg == "--update" {
+            only_update = true
+        } else if arg == "--all" {
+            all = true
+        } else if arg == "--dry-run" {
+            dry_run = true
+        } else if arg == "--json" {
+            as_json = true
+        } else {
+            return Err(new_error(
+                "Unknown flag for `aid cache clean`: " + arg
+                + "\nUsage: aid cache clean [--update] [--all] [--dry-run] [--json]"))
+        }
+    }
+    let clean_all = all || !only_update
+
+    let (dir, entries) = collect_entries()?
+    let mut removed: []String = []
+    let mut skipped: []String = []
+    let mut freed_bytes = 0
+
+    for entry in entries {
+        if !clean_all && entry.kind != "update" {
+            continue
+        }
+        if entry.is_symlink {
+            skipped.push(entry.name)
+            continue
+        }
+        if dry_run {
+            freed_bytes += entry.bytes
+            removed.push(entry.name)
+            continue
+        }
+        match sys.fs.remove_file(entry.path) {
+            ok _ => {
+                freed_bytes += entry.bytes
+                removed.push(entry.name)
+            }
+            err e => {
+                skipped.push(entry.name + " (" + e + ")")
+            }
+        }
+    }
+
+    if as_json {
+        let mut removed_arr = std.json.array_new()
+        for name in removed {
+            std.json.array_push(removed_arr, std.json.string(name))
+        }
+        let mut skipped_arr = std.json.array_new()
+        for name in skipped {
+            std.json.array_push(skipped_arr, std.json.string(name))
+        }
+        let mut out = std.json.object_new()
+        std.json.object_set(out, "schema_version", std.json.number(1))
+        std.json.object_set(out, "dry_run", std.json.bool(dry_run))
+        std.json.object_set(out, "directory", std.json.string(dir))
+        std.json.object_set(out, "removed", std.json.value_from_array(removed_arr))
+        std.json.object_set(out, "skipped", std.json.value_from_array(skipped_arr))
+        std.json.object_set(out, "freed_bytes", std.json.number(freed_bytes))
+        json_output(std.json.value_from_object(out))
+        return Ok(())
+    }
+
+    if removed.is_empty() {
+        success("Cache is already clean.")
+    } else if dry_run {
+        info("Would remove " + removed.len().to_string()
+            + " cache file(s), reclaiming " + format_bytes(freed_bytes) + " (dry run).")
+    } else {
+        success("Removed " + removed.len().to_string()
+            + " cache file(s), freed " + format_bytes(freed_bytes) + ".")
+    }
+    for name in skipped {
+        warn("Skipped " + name + " (symlink or unreadable).")
+    }
+    Ok(())
+}

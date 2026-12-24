@@ -1,0 +1,329 @@
+// doctor/checks/auth_net.blood — auth, network and updates diagnostics.
+// Port of rust/src/doctor/checks/auth_net.rs.
+//
+// SCOPE (PHASE0 decision rule): check_auth and updates.cache are local file
+// inspections (tokens.json metadata, permissions, lock, update cache) and are
+// ported fully. check_network and updates.availability require TLS against the
+// live issuer/update endpoints — those live branches are NOT ported; this port
+// reproduces exactly what the Rust binary emits for `aid doctor --offline`,
+// which is the only mode the Blood binary drives.
+
+use doctor.{Category, CheckResult, DoctorContext}
+use doctor.repair.{FIX_TOKEN_PERMISSIONS, FIX_LOCK_PERMISSIONS, CLEAR_CORRUPT_UPDATE_CACHE}
+
+const DISABLE_ENV: String = "AIDC_NO_UPDATE_CHECK"
+
+pub fn check_auth(ctx: DoctorContext) -> []CheckResult {
+    let mut results: []CheckResult = []
+    let tokens_path = match ctx.tokens_file() {
+        some p => p,
+        none => {
+            results.push(CheckResult.skipped(
+                "auth.session", Category.Auth, "Stored session",
+                "Skipped because configuration directory is unavailable."))
+            return results
+        }
+    }
+
+    let inspection = token_inspect.inspect_from(tokens_path)
+    let session_check = match inspection {
+        TokenInspection::Missing => CheckResult.warning(
+            "auth.session", Category.Auth, "Stored session",
+            "Not signed in (no tokens.json found).",
+        )
+        .with_remediation("Run `aid login` to authenticate."),
+        TokenInspection::InvalidFileType => CheckResult.fail(
+            "auth.session", Category.Auth, "Stored session",
+            "tokens.json is a symlink or non-regular file.",
+        )
+        .with_remediation("Remove the unsafe symlink manually and run `aid login`."),
+        TokenInspection::Unreadable(err) => CheckResult.fail(
+            "auth.session", Category.Auth, "Stored session",
+            "Could not read tokens.json: " + err,
+        ),
+        TokenInspection::InvalidJson | TokenInspection::InvalidData => CheckResult.fail(
+            "auth.session", Category.Auth, "Stored session",
+            "Stored session is invalid or corrupted.",
+        )
+        .with_remediation("Run `aid login` to create a fresh session."),
+        TokenInspection::Valid(tokens) => {
+            let now = util.now_ms()
+            let has_refresh = tokens.refresh_token != none
+            let issuer_match = match ctx.config {
+                ok cfg => tokens.belongs_to(cfg.issuer),
+                err _ => true,
+            }
+            let leeway = match ctx.config {
+                ok cfg => cfg.refresh_leeway_ms,
+                err _ => config_mod.DEFAULT_REFRESH_LEEWAY_MS,
+            }
+
+            let mut check = if !issuer_match {
+                let stored = tokens.issuer.unwrap_or("(unknown)")
+                let active = match ctx.config {
+                    ok c => c.issuer,
+                    err _ => "(unknown)",
+                }
+                CheckResult.fail(
+                    "auth.session", Category.Auth, "Stored session",
+                    "Session belongs to " + stored + ", but active issuer is " + active + ".",
+                )
+                .with_remediation("Run `aid login` for the active issuer or update AIDC_ISSUER.")
+            } else if let some(expires_at) = tokens.expires_at {
+                if expires_at <= now && !has_refresh {
+                    CheckResult.fail(
+                        "auth.session", Category.Auth, "Stored session",
+                        "Access token is expired and no refresh token is stored.",
+                    )
+                    .with_remediation("Run `aid login` to sign in again.")
+                } else if expires_at <= now {
+                    CheckResult.warning(
+                        "auth.session", Category.Auth, "Stored session",
+                        "Access token is expired; a refresh token is available (not refreshed in read-only mode).",
+                    )
+                    .with_remediation("Run `aid test-auth` or any API command to refresh automatically.")
+                } else if now + leeway >= expires_at {
+                    CheckResult.warning(
+                        "auth.session", Category.Auth, "Stored session",
+                        "Access token expires soon.",
+                    )
+                } else {
+                    let remaining_min = (expires_at - now) / 60_000
+                    CheckResult.pass(
+                        "auth.session", Category.Auth, "Stored session",
+                        "Valid session (expires in ~" + remaining_min.to_string() + "m).",
+                    )
+                }
+            } else if has_refresh {
+                CheckResult.warning(
+                    "auth.session", Category.Auth, "Stored session",
+                    "Stored session has no expiry timestamp; a refresh token is present.",
+                )
+            } else {
+                CheckResult.warning(
+                    "auth.session", Category.Auth, "Stored session",
+                    "Stored session has no expiry timestamp or refresh token.",
+                )
+            }
+
+            // Metadata only — never emit token values.
+            check = check.with_evidence("has_refresh_token", std.json.bool(has_refresh))
+            check = check.with_evidence("has_id_token", std.json.bool(tokens.id_token != none))
+            if let some(issuer) = tokens.issuer {
+                check = check.with_evidence("issuer", std.json.string(issuer))
+            } else {
+                check = check.with_evidence("issuer", std.json.string("(unpinned legacy v1)"))
+            }
+            if let some(scope) = tokens.scope {
+                check = check.with_evidence("scope", std.json.string(scope))
+            }
+            if let some(expires_at) = tokens.expires_at {
+                check = check.with_evidence("expires_at", std.json.string(util.format_iso8601(expires_at)))
+            }
+            check
+        }
+    }
+    results.push(session_check)
+    results.push(check_token_permissions(tokens_path))
+    results.push(check_session_lock(token_inspect.lock_path_for(tokens_path)))
+    results
+}
+
+fn check_token_permissions(path: String) -> CheckResult {
+    match sys.fs.symlink_metadata(path) {
+        err e if sys.fs.is_not_found(e) => CheckResult.skipped(
+            "auth.token_permissions", Category.Auth, "Token storage permissions",
+            "No token file present."),
+        err e => CheckResult.fail(
+            "auth.token_permissions", Category.Auth, "Token storage permissions",
+            "Could not inspect tokens.json: " + e),
+        ok meta if meta.is_symlink || !meta.is_file => CheckResult.skipped(
+            "auth.token_permissions", Category.Auth, "Token storage permissions",
+            "Skipped because tokens.json is not a regular file."),
+        ok meta => {
+            let mode = meta.mode & 0o777
+            if mode & 0o077 != 0 {
+                return CheckResult.warning(
+                    "auth.token_permissions", Category.Auth, "Token storage permissions",
+                    "Token file mode is " + util.format_mode_octal(mode) + "; expected 0600.",
+                )
+                .with_evidence("mode", std.json.string(util.format_mode_octal(mode)))
+                .with_evidence("expected_mode", std.json.string("0600"))
+                .with_remediation("Run `aid doctor --fix` or `chmod 0600` on tokens.json.")
+                .with_repair(FIX_TOKEN_PERMISSIONS)
+            }
+            CheckResult.pass(
+                "auth.token_permissions", Category.Auth, "Token storage permissions",
+                "Mode " + util.format_mode_octal(mode) + ".",
+            )
+            .with_evidence("mode", std.json.string(util.format_mode_octal(mode)))
+        }
+    }
+}
+
+fn check_session_lock(lock: String) -> CheckResult {
+    match sys.fs.symlink_metadata(lock) {
+        err e if sys.fs.is_not_found(e) => return CheckResult.pass(
+            "auth.session_lock", Category.Auth, "Session lock",
+            "No lock file present."),
+        err e => return CheckResult.warning(
+            "auth.session_lock", Category.Auth, "Session lock",
+            "Could not inspect session lock: " + e),
+        ok meta if meta.is_symlink || !meta.is_file => return CheckResult.fail(
+            "auth.session_lock", Category.Auth, "Session lock",
+            "tokens.json.lock is a symlink or non-regular file.",
+        )
+        .with_remediation("Remove the unsafe symlink manually."),
+        ok _ => {}
+    }
+
+    let mode_ok = match sys.fs.symlink_metadata(lock) {
+        ok meta => meta.mode & 0o777 & 0o077 == 0,
+        err _ => true,
+    }
+    if !mode_ok {
+        let mode = match sys.fs.symlink_metadata(lock) { ok meta => meta.mode & 0o777, err _ => 0 }
+        return CheckResult.warning(
+            "auth.session_lock", Category.Auth, "Session lock",
+            "Lock file mode is " + util.format_mode_octal(mode) + "; expected 0600.",
+        )
+        .with_evidence("mode", std.json.string(util.format_mode_octal(mode)))
+        .with_remediation("Run `aid doctor --fix` to restrict lock file permissions.")
+        .with_repair(FIX_LOCK_PERMISSIONS)
+    }
+
+    match token_inspect.is_lock_held(lock) {
+        some true => CheckResult.warning(
+            "auth.session_lock", Category.Auth, "Session lock",
+            "Session lock is currently held by another `aid` process."),
+        some false => CheckResult.pass(
+            "auth.session_lock", Category.Auth, "Session lock",
+            "Session lock is free."),
+        none => CheckResult.pass(
+            "auth.session_lock", Category.Auth, "Session lock",
+            "Lock file exists (status could not be probed)."),
+    }
+}
+
+pub fn check_network(ctx: DoctorContext) -> []CheckResult {
+    if ctx.offline {
+        return [
+            CheckResult.skipped(
+                "network.issuer_reachability", Category.Network, "Issuer reachability",
+                "Skipped in offline mode."),
+            CheckResult.skipped(
+                "network.api_session", Category.Network, "API session check",
+                "Skipped in offline mode."),
+        ]
+    }
+
+    // RECONCILE/BLOCKED: the live branch performs HTTPS discovery against the
+    // issuer and an authenticated API probe (unaudited TLS — stays in Rust).
+    // A Blood `aid doctor` always runs with offline semantics for this category
+    // and never reaches this point; the invalid-config branch below matches the
+    // Rust messages when configuration is broken.
+    match ctx.config {
+        err _ => [
+            CheckResult.skipped(
+                "network.issuer_reachability", Category.Network, "Issuer reachability",
+                "Skipped because runtime configuration is invalid."),
+            CheckResult.skipped(
+                "network.api_session", Category.Network, "API session check",
+                "Skipped because runtime configuration is invalid."),
+        ],
+        ok _ => [
+            CheckResult.skipped(
+                "network.issuer_reachability", Category.Network, "Issuer reachability",
+                "Skipped in offline mode."),
+            CheckResult.skipped(
+                "network.api_session", Category.Network, "API session check",
+                "Skipped in offline mode."),
+        ],
+    }
+}
+
+pub fn check_updates(ctx: DoctorContext) -> []CheckResult {
+    let mut results: []CheckResult = []
+
+    if let some(cache_path) = ctx.update_cache_file() {
+        results.push(check_update_cache(cache_path))
+    } else {
+        results.push(CheckResult.skipped(
+            "updates.cache", Category.Updates, "Update cache",
+            "Skipped because configuration directory is unavailable."))
+    }
+
+    let current = cli.version()
+    if ctx.offline {
+        results.push(CheckResult.skipped(
+            "updates.availability", Category.Updates, "CLI version currency",
+            "Skipped in offline mode (current: " + current + ")."))
+        return results
+    }
+    if ctx.env(DISABLE_ENV) != none {
+        results.push(CheckResult.skipped(
+            "updates.availability", Category.Updates, "CLI version currency",
+            "Disabled via " + DISABLE_ENV + " (current: " + current + ")."))
+        return results
+    }
+
+    // RECONCILE/BLOCKED: the live branch fetches the update endpoint over
+    // HTTPS (unaudited TLS — stays in Rust). Not reachable from Blood.
+    results.push(CheckResult.skipped(
+        "updates.availability", Category.Updates, "CLI version currency",
+        "Skipped in offline mode (current: " + current + ")."))
+    results
+}
+
+fn check_update_cache(cache_path: String) -> CheckResult {
+    match storage.read_to_string_checked(cache_path) {
+        ok none => CheckResult.pass(
+            "updates.cache", Category.Updates, "Update cache",
+            "No update cache yet."),
+        ok some(raw) => match std.json.parse(raw) {
+            ok value if std.json.is_object(value) => {
+                let obj = std.json.as_object(value)
+                let checked_at_ms = match std.json.object_get(obj, "checked_at_ms") {
+                    some n if std.json.is_int(n) => some(std.json.as_int(n)),
+                    _ => none,
+                }
+                let latest = match std.json.object_get(obj, "latest") {
+                    some s if std.json.is_string(s) => some(std.json.as_string(s)),
+                    _ => none,
+                }
+                match checked_at_ms {
+                    some ms => {
+                        let checked_at = util.format_iso8601(ms)
+                        let latest_label = latest.unwrap_or("(none)")
+                        CheckResult.pass(
+                            "updates.cache", Category.Updates, "Update cache",
+                            "Valid cache (last checked " + checked_at + ").",
+                        )
+                        .with_evidence("checked_at", std.json.string(checked_at))
+                        .with_evidence("latest", std.json.string(latest_label))
+                    }
+                    none => CheckResult.warning(
+                        "updates.cache", Category.Updates, "Update cache",
+                        "Update cache contains invalid JSON.",
+                    )
+                    .with_remediation("Run `aid doctor --fix` or `aid cache clean --update`.")
+                    .with_repair(CLEAR_CORRUPT_UPDATE_CACHE)
+                }
+            }
+            _ => CheckResult.warning(
+                "updates.cache", Category.Updates, "Update cache",
+                "Update cache contains invalid JSON.",
+            )
+            .with_remediation("Run `aid doctor --fix` or `aid cache clean --update`.")
+            .with_repair(CLEAR_CORRUPT_UPDATE_CACHE),
+        },
+        err e if error.message_of(e) == "INVALID_FILE_TYPE" => CheckResult.fail(
+            "updates.cache", Category.Updates, "Update cache",
+            "update-check.json is a symlink or non-regular file.",
+        )
+        .with_remediation("Remove the unsafe symlink manually."),
+        err e => CheckResult.warning(
+            "updates.cache", Category.Updates, "Update cache",
+            "Could not read update cache: " + error.message_of(e)),
+    }
+}
