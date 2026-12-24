@@ -312,7 +312,10 @@ jobs:
       - name: Build Zig binary (real core staticlib)
         run: |
           cd shell
-          python3 -m ziglang build -Drelease -Dcore=true
+          set -o pipefail
+          (
+          python3 -m ziglang build -Drelease -Dcore=true -Dcpu=baseline
+          ) 2>&1 | tee /tmp/rpt-zigbuild.txt
 
       - name: Run parity harness
         run: |
@@ -336,6 +339,12 @@ jobs:
         run: |
           {
             echo '### parity job failure output'
+            if [ -f /tmp/rpt-zigbuild.txt ]; then
+              echo '#### zig build (tail)'
+              echo '```'
+              tail -c 9000 /tmp/rpt-zigbuild.txt
+              echo '```'
+            fi
             if [ -f /tmp/rpt-oracle.txt ]; then
               echo '#### cargo build -p aid-cli (tail)'
               echo '```'
