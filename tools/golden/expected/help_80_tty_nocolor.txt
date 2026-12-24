@@ -1,0 +1,120 @@
+# exit=0
+
+   ▄▀█ █ █▀▄ █▀▀
+   █▀█ █ █▄▀ █▄▄
+   CLI v2.1.0
+
+  USAGE
+
+    aid <command> [options]
+    aid <command> [options] \; aid <command> [options]
+
+  COMMANDS
+
+    setup
+      Set up a project; --recover cleans interrupted setup (--force confirms)
+    init  Alias for setup
+    login  Sign in via Ace ID
+    logout  Sign out
+    whoami [--json]  Show signed-in account
+    test-auth [--json]  Verify the current session; supports JSON output
+    doctor [--json] [--fix] [--dry-run] [--report]
+      Diagnose environment, auth, network, project, and SDK health
+    network diagnose [--json]
+      Check DNS, proxy routing, TCP, TLS, and API reachability
+    project <list|current|switch|add|remove|prune>
+      Manage and switch between registered local projects
+    apps  Manage applications
+    link  Link an application to this folder and write .aid.json
+    sync [--dry-run]  Preview or apply remote metadata changes for this folder
+    sdk <status|install|pin|unpin|upgrade|repair>
+      Inspect, pin, or manage the project's Ace ID SDK
+    config <show|validate|path|profile>
+      Inspect, validate, locate CLI config, and manage profiles
+    cache <status|clean>  Inspect or clean CLI cache files
+    upgrade [--check] [--channel stable|next] [--rollback]
+      Check for, install, or roll back a CLI release
+    migrate [status|apply]
+      Inspect and migrate legacy ace-id-cli / ace-id-sdk state
+    completions <shell>
+      Generate shell completions (bash, zsh, fish, powershell)
+    menu  Open the categorized interactive command menu
+    search <keyword>  Search commands and workflow examples
+    examples [topic]  Show copy-ready workflow examples
+    suggest [words...]  Context-aware command suggestions
+    clients  Manage OAuth clients
+    version  Show CLI version
+    help  Show this message
+
+
+  GLOBAL FLAGS
+
+    -q, --quiet       Suppress informational output
+    --verbose         Show extra diagnostic details
+    --no-interactive  Disable prompts and interactive menus
+    --ascii           Use ASCII-only status indicators and borders
+    --screen-reader   Plain, unstyled, screen-reader-friendly output
+    --profile <name>  Run with a named configuration profile
+
+
+  SHORT FLAGS
+
+    -h  Alias for --help
+    -i  Alias for --interactive / --id by command
+    -n  Alias for --name
+    -r  Alias for --redirect
+    -s  Alias for --scope
+    -d  Alias for --description
+    -c  Alias for --client
+    -p  Alias for --public
+    -f  Alias for --force
+    -v  Alias for --version
+
+
+  APPS SUBCOMMANDS
+
+    apps list                       List applications
+    apps create --name <name>       Create an application
+    apps get <id>                   Show an application
+    apps update <id> --name <name>  Update application name
+    apps delete <id>...             Delete one or more applications
+    app <subcommand>                Compatibility alias for apps
+    create app ...                  Compatibility shorthand for apps create ...
+
+
+  PROJECT LINKING
+
+    link <app_id>  Link an existing app to the current folder
+    link <app_id> --client <client_id>  Link an app and record an OAuth client
+    sync [--dry-run]  Preview or apply metadata changes
+    sync <app_id>  Replace the current link with an app
+
+
+  CLIENTS SUBCOMMANDS
+
+    clients list  List clients with app ownership and link diagnostics
+    clients create --name <n> --redirect <uri>  Create a client
+    clients get <client_id>  Show one client
+    clients delete <client_id>  Delete a client
+    clients rotate-secret <client_id>  Rotate a client secret
+
+
+  COMMAND CHAINING
+
+    aid setup -i \; aid create app -n my-app  Run full commands sequentially
+    aid login \; aid apps list  Stop immediately if a command fails
+
+
+  ALIASES
+
+    aid     Canonical command
+    ace-id  Compatibility alias
+    aidc    Compatibility alias
+    app     Compatibility alias for apps
+
+
+  SUPPORT
+
+    Docs     https://docs.ace-base.cc
+    Support  https://bsky.app/profile/ace-base.cc
+

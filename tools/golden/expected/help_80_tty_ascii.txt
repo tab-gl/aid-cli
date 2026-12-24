@@ -1,0 +1,118 @@
+# exit=0
+[H[2J
+   [38;2;250;250;250m[1mAIDC CLI[0m [38;2;113;113;113mv2.1.0[0m
+
+  [38;2;161;161;161mUSAGE[0m
+
+    aid <command> [options]
+    aid <command> [options] \; aid <command> [options]
+
+  [38;2;161;161;161mCOMMANDS[0m
+
+    [38;2;250;250;250m[1msetup[0m
+      [38;2;228;228;228mSet up a project; --recover cleans interrupted setup (--force confirms)[0m
+    [38;2;250;250;250m[1minit[0m  [38;2;228;228;228mAlias for setup[0m
+    [38;2;250;250;250m[1mlogin[0m  [38;2;228;228;228mSign in via Ace ID[0m
+    [38;2;250;250;250m[1mlogout[0m  [38;2;228;228;228mSign out[0m
+    [38;2;250;250;250m[1mwhoami [--json][0m  [38;2;228;228;228mShow signed-in account[0m
+    [38;2;250;250;250m[1mtest-auth [--json][0m  [38;2;228;228;228mVerify the current session; supports JSON output[0m
+    [38;2;250;250;250m[1mdoctor [--json] [--fix] [--dry-run] [--report][0m
+      [38;2;228;228;228mDiagnose environment, auth, network, project, and SDK health[0m
+    [38;2;250;250;250m[1mnetwork diagnose [--json][0m
+      [38;2;228;228;228mCheck DNS, proxy routing, TCP, TLS, and API reachability[0m
+    [38;2;250;250;250m[1mproject <list|current|switch|add|remove|prune>[0m
+      [38;2;228;228;228mManage and switch between registered local projects[0m
+    [38;2;250;250;250m[1mapps[0m  [38;2;228;228;228mManage applications[0m
+    [38;2;250;250;250m[1mlink[0m  [38;2;228;228;228mLink an application to this folder and write .aid.json[0m
+    [38;2;250;250;250m[1msync [--dry-run][0m  [38;2;228;228;228mPreview or apply remote metadata changes for this folder[0m
+    [38;2;250;250;250m[1msdk <status|install|pin|unpin|upgrade|repair>[0m
+      [38;2;228;228;228mInspect, pin, or manage the project's Ace ID SDK[0m
+    [38;2;250;250;250m[1mconfig <show|validate|path|profile>[0m
+      [38;2;228;228;228mInspect, validate, locate CLI config, and manage profiles[0m
+    [38;2;250;250;250m[1mcache <status|clean>[0m  [38;2;228;228;228mInspect or clean CLI cache files[0m
+    [38;2;250;250;250m[1mupgrade [--check] [--channel stable|next] [--rollback][0m
+      [38;2;228;228;228mCheck for, install, or roll back a CLI release[0m
+    [38;2;250;250;250m[1mmigrate [status|apply][0m
+      [38;2;228;228;228mInspect and migrate legacy ace-id-cli / ace-id-sdk state[0m
+    [38;2;250;250;250m[1mcompletions <shell>[0m
+      [38;2;228;228;228mGenerate shell completions (bash, zsh, fish, powershell)[0m
+    [38;2;250;250;250m[1mmenu[0m  [38;2;228;228;228mOpen the categorized interactive command menu[0m
+    [38;2;250;250;250m[1msearch <keyword>[0m  [38;2;228;228;228mSearch commands and workflow examples[0m
+    [38;2;250;250;250m[1mexamples [topic][0m  [38;2;228;228;228mShow copy-ready workflow examples[0m
+    [38;2;250;250;250m[1msuggest [words...][0m  [38;2;228;228;228mContext-aware command suggestions[0m
+    [38;2;250;250;250m[1mclients[0m  [38;2;228;228;228mManage OAuth clients[0m
+    [38;2;250;250;250m[1mversion[0m  [38;2;228;228;228mShow CLI version[0m
+    [38;2;250;250;250m[1mhelp[0m  [38;2;228;228;228mShow this message[0m
+
+
+  [38;2;161;161;161mGLOBAL FLAGS[0m
+
+    [38;2;250;250;250m[1m-q, --quiet     [0m  [38;2;228;228;228mSuppress informational output[0m
+    [38;2;250;250;250m[1m--verbose       [0m  [38;2;228;228;228mShow extra diagnostic details[0m
+    [38;2;250;250;250m[1m--no-interactive[0m  [38;2;228;228;228mDisable prompts and interactive menus[0m
+    [38;2;250;250;250m[1m--ascii         [0m  [38;2;228;228;228mUse ASCII-only status indicators and borders[0m
+    [38;2;250;250;250m[1m--screen-reader [0m  [38;2;228;228;228mPlain, unstyled, screen-reader-friendly output[0m
+    [38;2;250;250;250m[1m--profile <name>[0m  [38;2;228;228;228mRun with a named configuration profile[0m
+
+
+  [38;2;161;161;161mSHORT FLAGS[0m
+
+    [38;2;250;250;250m[1m-h[0m  [38;2;228;228;228mAlias for --help[0m
+    [38;2;250;250;250m[1m-i[0m  [38;2;228;228;228mAlias for --interactive / --id by command[0m
+    [38;2;250;250;250m[1m-n[0m  [38;2;228;228;228mAlias for --name[0m
+    [38;2;250;250;250m[1m-r[0m  [38;2;228;228;228mAlias for --redirect[0m
+    [38;2;250;250;250m[1m-s[0m  [38;2;228;228;228mAlias for --scope[0m
+    [38;2;250;250;250m[1m-d[0m  [38;2;228;228;228mAlias for --description[0m
+    [38;2;250;250;250m[1m-c[0m  [38;2;228;228;228mAlias for --client[0m
+    [38;2;250;250;250m[1m-p[0m  [38;2;228;228;228mAlias for --public[0m
+    [38;2;250;250;250m[1m-f[0m  [38;2;228;228;228mAlias for --force[0m
+    [38;2;250;250;250m[1m-v[0m  [38;2;228;228;228mAlias for --version[0m
+
+
+  [38;2;161;161;161mAPPS SUBCOMMANDS[0m
+
+    [38;2;250;250;250m[1mapps list                     [0m  [38;2;228;228;228mList applications[0m
+    [38;2;250;250;250m[1mapps create --name <name>     [0m  [38;2;228;228;228mCreate an application[0m
+    [38;2;250;250;250m[1mapps get <id>                 [0m  [38;2;228;228;228mShow an application[0m
+    [38;2;250;250;250m[1mapps update <id> --name <name>[0m  [38;2;228;228;228mUpdate application name[0m
+    [38;2;250;250;250m[1mapps delete <id>...           [0m  [38;2;228;228;228mDelete one or more applications[0m
+    [38;2;250;250;250m[1mapp <subcommand>              [0m  [38;2;228;228;228mCompatibility alias for apps[0m
+    [38;2;250;250;250m[1mcreate app ...                [0m  [38;2;228;228;228mCompatibility shorthand for apps create ...[0m
+
+
+  [38;2;161;161;161mPROJECT LINKING[0m
+
+    [38;2;250;250;250m[1mlink <app_id>[0m  [38;2;228;228;228mLink an existing app to the current folder[0m
+    [38;2;250;250;250m[1mlink <app_id> --client <client_id>[0m  [38;2;228;228;228mLink an app and record an OAuth client[0m
+    [38;2;250;250;250m[1msync [--dry-run][0m  [38;2;228;228;228mPreview or apply metadata changes[0m
+    [38;2;250;250;250m[1msync <app_id>[0m  [38;2;228;228;228mReplace the current link with an app[0m
+
+
+  [38;2;161;161;161mCLIENTS SUBCOMMANDS[0m
+
+    [38;2;250;250;250m[1mclients list[0m  [38;2;228;228;228mList clients with app ownership and link diagnostics[0m
+    [38;2;250;250;250m[1mclients create --name <n> --redirect <uri>[0m  [38;2;228;228;228mCreate a client[0m
+    [38;2;250;250;250m[1mclients get <client_id>[0m  [38;2;228;228;228mShow one client[0m
+    [38;2;250;250;250m[1mclients delete <client_id>[0m  [38;2;228;228;228mDelete a client[0m
+    [38;2;250;250;250m[1mclients rotate-secret <client_id>[0m  [38;2;228;228;228mRotate a client secret[0m
+
+
+  [38;2;161;161;161mCOMMAND CHAINING[0m
+
+    [38;2;250;250;250m[1maid setup -i \; aid create app -n my-app[0m  [38;2;228;228;228mRun full commands sequentially[0m
+    [38;2;250;250;250m[1maid login \; aid apps list[0m  [38;2;228;228;228mStop immediately if a command fails[0m
+
+
+  [38;2;161;161;161mALIASES[0m
+
+    [38;2;250;250;250m[1maid   [0m  [38;2;228;228;228mCanonical command[0m
+    [38;2;250;250;250m[1mace-id[0m  [38;2;228;228;228mCompatibility alias[0m
+    [38;2;250;250;250m[1maidc  [0m  [38;2;228;228;228mCompatibility alias[0m
+    [38;2;250;250;250m[1mapp   [0m  [38;2;228;228;228mCompatibility alias for apps[0m
+
+
+  [38;2;161;161;161mSUPPORT[0m
+
+    [38;2;250;250;250m[1mDocs   [0m  [38;2;228;228;228mhttps://docs.ace-base.cc[0m
+    [38;2;250;250;250m[1mSupport[0m  [38;2;228;228;228mhttps://bsky.app/profile/ace-base.cc[0m
+

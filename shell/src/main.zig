@@ -44,5 +44,6 @@ test {
     _ = @import("project/detect.zig");
     _ = @import("sdk/mod.zig");
     _ = @import("doctor/mod.zig");
+    _ = @import("select.zig");
     _ = @import("cli/commands/discover.zig");
 }

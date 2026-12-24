@@ -1,0 +1,14 @@
+# exit=0
+
+[38;2;161;161;161mDOCTOR[0m
+
+  [38;2;161;161;161mOffline mode: network checks are skipped.[0m
+
+  [38;2;250;250;250m[1mENVIRONMENT[0m
+    [38;2;115;190;145m✓[0m [38;2;250;250;250m[1mPlatform & terminal[0m  [38;2;228;228;228mlinux/x86_64 (x86_64-unknown-linux-gnu)[0m
+    [38;2;250;250;250m[1m![0m [38;2;250;250;250m[1mBrowser launcher[0m  [38;2;228;228;228mNo browser launcher found (headless environment).[0m
+        [38;2;161;161;161mFix:[0m [38;2;161;161;161mSet BROWSER or copy the authorize URL printed by `aid login`.[0m
+    [38;2;115;190;145m✓[0m [38;2;250;250;250m[1mEnvironment variables[0m  [38;2;228;228;228mNo AIDC_* or proxy environment overrides are set.[0m
+
+  [38;2;161;161;161mSUMMARY[0m 2 passed, 1 warning(s), 0 failed, 0 skipped (3 total)
+

@@ -1,0 +1,7 @@
+# exit=0
+[38;2;250;250;250m[1mAce ID SDK Status[0m
+  [38;2;161;161;161mProject:[0m vanilla
+  [38;2;161;161;161mSDK:[0m ace-id (manual)
+
+[38;2;115;190;145m✓[0m [38;2;228;228;228mNo SDK issues detected.[0m
+

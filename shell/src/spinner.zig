@@ -27,6 +27,7 @@ pub const Spinner = struct {
     thread: ?std.Thread = null,
     enabled: bool,
     ascii: bool,
+    start_ms: i64 = 0,
 
     /// Start a spinner; no-op (plus a WORKING line for screen readers) when
     /// live output is disabled. Heap-allocated so the render thread owns a
@@ -47,6 +48,7 @@ pub const Spinner = struct {
             .thread = null,
             .enabled = enabled,
             .ascii = ascii,
+            .start_ms = std.time.milliTimestamp(),
         };
         if (enabled) {
             self.thread = std.Thread.spawn(.{}, renderLoop, .{self}) catch null;
@@ -59,7 +61,9 @@ pub const Spinner = struct {
         var index: usize = 0;
         var stderr_buffer: [512]u8 = undefined;
         while (!self.stop.load(.acquire)) {
-            const line = std.fmt.bufPrint(&stderr_buffer, "\r  {s} {s}", .{ frames[index % frames.len], self.message }) catch return;
+            // Elapsed seconds in the live frame (TTY-only by construction).
+            const elapsed: f64 = @as(f64, @floatFromInt(std.time.milliTimestamp() -| self.start_ms)) / 1000.0;
+            const line = std.fmt.bufPrint(&stderr_buffer, "\r  {s} {s} ({d:.1}s)", .{ frames[index % frames.len], self.message, elapsed }) catch return;
             std.io.getStdErr().writeAll(line) catch return;
             index += 1;
             std.time.sleep(INTERVAL_MS * std.time.ns_per_ms);
