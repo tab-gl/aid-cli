@@ -287,6 +287,9 @@ pub fn runPackageCommand(root: []const u8, command: PackageCommand) error{AidFai
     child.cwd = root;
     child.stdout_behavior = .Pipe;
     child.stderr_behavior = .Pipe;
+    // Own process group so the timeout can reach grandchildren (Rust
+    // CommandExt::process_group(0) parity).
+    child.pgid = 0;
 
     child.spawn() catch |e| {
         return errmod.failMsg(std.fmt.allocPrint(alloc(), "Could not run {s}: {s}", .{ command.exe, @errorName(e) }) catch "Could not run package manager.");
@@ -304,11 +307,29 @@ pub fn runPackageCommand(root: []const u8, command: PackageCommand) error{AidFai
         var done: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
         var code: ?u8 = null;
         var wait_failed: bool = false;
+        var out_done = std.atomic.Value(bool).init(false);
+        var err_done = std.atomic.Value(bool).init(false);
+        // Rust parity: keep at most MAX_INSTALL_OUTPUT bytes from each stream;
+        // everything past the cap is drained and dropped so a chatty process
+        // can neither exhaust memory nor block on a full pipe.
+        fn readBounded(pipe: std.fs.File, keep: *[]const u8) void {
+            var kept = std.ArrayList(u8).init(alloc());
+            var chunk: [8192]u8 = undefined;
+            while (true) {
+                const n = pipe.read(&chunk) catch break;
+                if (n == 0) break;
+                const room = 64 * 1024 - @min(kept.items.len, 64 * 1024);
+                if (room > 0) kept.appendSlice(chunk[0..@min(n, room)]) catch break;
+            }
+            keep.* = kept.items;
+        }
         fn readStdout(pipe: std.fs.File) void {
-            captured_stdout = pipe.readToEndAlloc(alloc(), 1024 * 1024) catch "";
+            readBounded(pipe, &captured_stdout);
+            out_done.store(true, .release);
         }
         fn readStderr(pipe: std.fs.File) void {
-            captured_stderr = pipe.readToEndAlloc(alloc(), 1024 * 1024) catch "";
+            readBounded(pipe, &captured_stderr);
+            err_done.store(true, .release);
         }
         fn run(c: *std.process.Child) void {
             const term_result = c.wait() catch {
@@ -332,21 +353,29 @@ pub fn runPackageCommand(root: []const u8, command: PackageCommand) error{AidFai
         while (!Drain.done.load(.acquire)) {
             if (std.time.milliTimestamp() > deadline) {
                 timed_out = true;
-                _ = child.kill() catch {};
                 break;
             }
             std.time.sleep(50 * std.time.ns_per_ms);
+        }
+        if (timed_out) {
+            // SIGKILL the whole group (-pid), matching Rust terminate_tree.
+            _ = std.os.linux.kill(-@as(i32, @intCast(child.id)), std.posix.SIG.KILL);
+            _ = child.kill() catch {};
         }
         waiter.?.join();
     } else {
         Drain.run(&child);
     }
-    if (stdout_thread) |t| t.join();
-    if (stderr_thread) |t| t.join();
-
     if (timed_out) {
+        // The group is dead; skip the stream joins (bounded by SIGKILL anyway)
+        // and report the timeout like Rust's RunError::TimedOut path.
         return errmod.failMsg(std.fmt.allocPrint(alloc(), "{s} did not finish within {s}s and was stopped.", .{ command.exe, util.jsSeconds(@intCast(timeout_ms)) }) catch "Package manager timed out.");
     }
+    // Rust collect_stream grace: a grandchild may keep the pipes open after
+    // the child exits; wait at most 2 s, then abandon the readers.
+    graceJoin(stdout_thread, &Drain.out_done);
+    graceJoin(stderr_thread, &Drain.err_done);
+
     if (Drain.wait_failed or Drain.code == null) {
         return errmod.failMsg(std.fmt.allocPrint(alloc(), "Could not run {s}.", .{command.exe}) catch "Could not run package manager.");
     }
@@ -365,6 +394,21 @@ fn argvFor(command: PackageCommand) ![]const []const u8 {
     try argv.append(command.exe);
     for (command.args) |arg| try argv.append(arg);
     return argv.items;
+}
+
+/// Wait up to 2 s for a stream reader to finish; join only when it does.
+/// (Rust recv_timeout(STREAM_GRACE) parity — a wedged grandchild must not
+/// block the CLI past the child's exit.)
+fn graceJoin(t: ?std.Thread, flag: *const std.atomic.Value(bool)) void {
+    const thread = t orelse return;
+    var waited: usize = 0;
+    while (waited < 40) : (waited += 1) {
+        if (flag.load(.acquire)) {
+            thread.join();
+            return;
+        }
+        std.time.sleep(50 * std.time.ns_per_ms);
+    }
 }
 
 fn termStdout(text: []const u8) void {

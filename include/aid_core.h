@@ -42,7 +42,16 @@ int32_t aid_refresh(char **out_json);
  * Envelope: transport/auth failures -> {"ok":false,"error":{...}};
  * a completed HTTP response (including 4xx/5xx) ->
  * {"ok":true,"status":<code>,"body_json":<value|null>,"body_text":<string|null>,
- *  "error_detail":<string|null>}. */
+ *  "error_detail":<string|null>}.
+ *
+ * Read-only diagnostic probes: pass method "PROBE:GET" (used by `aid doctor`).
+ * Never refreshes or clears stored tokens; absolute http(s) URLs are probed
+ * unauthenticated, API-relative paths get a Bearer header only when a locally
+ * valid non-expired token exists; 256 KiB body limit, 5 s deadline, no
+ * redirects. "PROBE:GET:FETCH" is the release-lookup form: 2 s deadline,
+ * GitHub UA, up to 3 redirects, default body limit.
+ * Transport failures -> {"ok":false,"probe_error":"timeout"|"redirect"|
+ * "transport"|"body_too_large","message":...} with status FAIL. */
 int32_t aid_api_call(const char *method, const char *path,
                      const char *body_json, char **out_json);
 

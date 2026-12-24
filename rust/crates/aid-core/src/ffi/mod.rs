@@ -256,6 +256,10 @@ pub extern "C" fn aid_api_call(
 }
 
 fn api_call_inner(method: &str, path: &str, body_json: &str) -> Result<serde_json::Value, AidError> {
+    // Read-only diagnostic probes (`PROBE:GET` convention, used by `aid doctor`).
+    if let Some(verb) = method.strip_prefix("PROBE:") {
+        return probe_call_inner(verb, path);
+    }
     use crate::api::{api_fetch, ApiResponse};
     let config = Config::from_env()?;
     let verb = match method.to_ascii_uppercase().as_str() {
@@ -292,6 +296,105 @@ fn api_call_inner(method: &str, path: &str, body_json: &str) -> Result<serde_jso
             Some(response.error_detail())
         },
     }))
+}
+
+/// Read-only diagnostic probes used by `aid doctor` (`PROBE:` convention).
+///
+/// Deliberately different from [`api_fetch`]:
+/// * never refreshes a stored token and never clears one on 401 (doctor is
+///   strictly read-only),
+/// * absolute `http(s)://` URLs are probed unauthenticated (issuer discovery,
+///   release lookup); API-relative paths get a Bearer header only when a
+///   locally valid, non-expired token exists,
+/// * transport failures return `{"ok":false,"probe_error":...,"message":...}`
+///   with status FAIL so the shell can render the exact doctor check text.
+///
+/// Method forms:
+/// * `PROBE:GET` — issuer discovery / authenticated /me probe: no redirects,
+///   256 KiB body limit, 5 s deadline, `accept: application/json`.
+/// * `PROBE:GET:FETCH` — release lookup (update::fetch_latest parity):
+///   `user-agent: aid-cli/<version>`, `accept: application/vnd.github+json`,
+///   follows up to 3 redirects, 2 s deadline, default body limit.
+fn probe_call_inner(verb: &str, path: &str) -> Result<serde_json::Value, AidError> {
+    use crate::http::{HttpError, Request};
+    use crate::util;
+    use std::time::{Duration, Instant};
+
+    let fetch_mode = verb.to_ascii_uppercase().ends_with(":FETCH");
+    let verb = verb.trim_end_matches(":FETCH");
+    if verb.to_ascii_uppercase() != "GET" {
+        return Err(AidError::new("Probe supports GET only."));
+    }
+    let config = Config::from_env()?;
+    let timeout = if fetch_mode {
+        Duration::from_secs(2)
+    } else {
+        config.request_timeout.min(Duration::from_secs(5))
+    };
+    let trimmed = path.trim();
+    let absolute = trimmed.starts_with("http://") || trimmed.starts_with("https://");
+    let url: String = if absolute {
+        trimmed.to_string()
+    } else {
+        crate::api::url::resolve_api_url(&config, trimmed)?
+    };
+
+    let mut request = Request::new("GET", &url, timeout);
+    if fetch_mode {
+        request = request
+            .header("accept", "application/vnd.github+json")
+            .header("user-agent", format!("aid-cli/{}", env!("CARGO_PKG_VERSION")))
+            .follow_redirects(3);
+    } else {
+        request = request.header("accept", "application/json");
+        request.body_limit = 256 * 1024;
+    }
+    if !absolute {
+        // Bearer only when a locally valid, non-expired token exists; probe
+        // never refreshes and never writes.
+        if let Ok(Some(tokens)) = crate::auth::token::load() {
+            let fresh = tokens
+                .expires_at
+                .is_none_or(|expires_at| expires_at > util::now_ms());
+            if fresh {
+                request = request.header("authorization", format!("Bearer {}", tokens.access_token));
+            }
+        }
+    }
+
+    match request.send() {
+        Ok(response) => {
+            let status = response.status;
+            let body_json: Option<serde_json::Value> =
+                serde_json::from_slice(&response.body).ok();
+            let body_text = String::from_utf8(response.body.clone()).ok();
+            let error_detail = if (200..300).contains(&status) {
+                None
+            } else {
+                Some(crate::api::client::ApiResponse::from(response).error_detail())
+            };
+            Ok(serde_json::json!({
+                "ok": true,
+                "status": status,
+                "body_json": body_json,
+                "body_text": body_text,
+                "error_detail": error_detail,
+            }))
+        }
+        Err(err) => {
+            let (kind, message) = match &err {
+                HttpError::Timeout => ("timeout", err.to_string()),
+                HttpError::Redirect(_) => ("redirect", err.to_string()),
+                HttpError::BodyTooLarge(_) => ("body_too_large", err.to_string()),
+                HttpError::Transport(_) => ("transport", err.to_string()),
+            };
+            Ok(serde_json::json!({
+                "ok": false,
+                "probe_error": kind,
+                "message": message,
+            }))
+        }
+    }
 }
 
 /// Read-only inspection of the stored session (never touches the network,

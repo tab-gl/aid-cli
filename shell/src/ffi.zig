@@ -34,8 +34,8 @@ pub extern "c" fn aid_login_prepare(out_json: *?[*:0]u8) callconv(.C) i32;
 pub extern "c" fn aid_login(authorize_url: ?[*:0]const u8, verifier: ?[*:0]const u8, state: ?[*:0]const u8, out_json: *?[*:0]u8) callconv(.C) i32;
 pub extern "c" fn aid_logout(out_json: *?[*:0]u8) callconv(.C) i32;
 pub extern "c" fn aid_me(out_json: *?[*:0]u8) callconv(.C) i32;
-pub extern "c" fn aid_refresh(out_json: *?[*:0]u8) callconv(.C) i32;
 pub extern "c" fn aid_api_call(method: ?[*:0]const u8, path: ?[*:0]const u8, body_json: ?[*:0]const u8, out_json: *?[*:0]u8) callconv(.C) i32;
+pub extern "c" fn aid_refresh(out_json: *?[*:0]u8) callconv(.C) i32;
 pub extern "c" fn aid_token_status(out_json: *?[*:0]u8) callconv(.C) i32;
 pub extern "c" fn aid_update_check(current_version: ?[*:0]const u8, out_json: *?[*:0]u8) callconv(.C) i32;
 pub extern "c" fn aid_free(ptr: ?[*:0]u8) callconv(.C) void;
@@ -128,6 +128,29 @@ pub fn tokenStatus() CallResult {
     var out: ?[*:0]u8 = null;
     const status = aid_token_status(&out);
     defer free(out);
+    return runCall(status, out);
+}
+
+/// Read-only diagnostic probe (`PROBE:GET` convention): no token refresh,
+/// no clear-on-401. `path` may be an absolute http(s) URL (unauthenticated)
+/// or an API-relative path (Bearer attached only when a locally valid,
+/// non-expired token exists). Envelope: {ok,status,body_json,body_text,
+/// error_detail} or {ok:false,probe_error,message}.
+pub fn apiProbeGet(path: []const u8) CallResult {
+    return apiProbeMethod("PROBE:GET", path);
+}
+
+/// Release-lookup probe form (update::fetch_latest parity: 2 s deadline,
+/// GitHub UA, up to 3 redirects, default body limit).
+pub fn apiProbeFetch(url: []const u8) CallResult {
+    return apiProbeMethod("PROBE:GET:FETCH", url);
+}
+
+fn apiProbeMethod(method: []const u8, path: []const u8) CallResult {
+    const method_c = std.fmt.allocPrintZ(alloc(), "{s}", .{method}) catch return .{ .status = 1, .json = .null, .raw = "" };
+    const path_c = std.fmt.allocPrintZ(alloc(), "{s}", .{path}) catch return .{ .status = 1, .json = .null, .raw = "" };
+    var out: ?[*:0]u8 = null;
+    const status = aid_api_call(method_c, path_c, null, &out);
     return runCall(status, out);
 }
 
