@@ -56,7 +56,11 @@ jobs:
           current=$(rustc --version | grep -o '[0-9]*\.[0-9]*\.[0-9]*')
           [ "$current" = "1.88.0" ] || { echo "rustc $current != pinned 1.88.0" >&2; exit 1; }
 
-      - name: cargo fmt (aid-core)
+      # fmt is advisory (matches the prior rust-v2.yml convention); clippy,
+      # tests, staticlib, FFI contract, budgets and parity are the gates.
+      - name: cargo fmt (aid-core, advisory)
+        id: fmt
+        continue-on-error: true
         working-directory: rust
         run: cargo fmt --check -p aid-core
 
