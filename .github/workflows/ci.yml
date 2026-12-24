@@ -133,7 +133,9 @@ jobs:
           cd shell
           ZIG="python3 -m ziglang"
           case "${{ matrix.target }}" in
-            native)             $ZIG build -Drelease -Dcore=true ;;
+            # Gates measure the SHIPPING configuration: ReleaseFast + strip +
+            # baseline CPU (the same flags the release workflow distributes).
+            native)             $ZIG build -Drelease -Dcore=true -Dcpu=baseline ;;
             x86_64-linux-gnu)   $ZIG build -Drelease -Dcore=true -Dtarget=x86_64-linux-gnu ;;
             aarch64-linux-gnu)  $ZIG build -Drelease -Dcore=true -Dtarget=aarch64-linux-gnu ;;
             x86_64-windows-gnu) $ZIG build -Drelease -Dcore=true -Dtarget=x86_64-windows-gnu ;;
