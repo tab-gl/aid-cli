@@ -1,0 +1,30 @@
+[package]
+name = "aid-cli"
+description = "Ace Identity Console - Rust CLI for AIDC applications and OAuth clients"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["cli", "oauth", "oidc", "ace-id", "auth"]
+categories = ["command-line-utilities", "authentication"]
+publish = false
+
+[[bin]]
+name = "aid"
+path = "src/main.rs"
+
+[lib]
+name = "aid_cli"
+path = "src/lib.rs"
+
+[dependencies]
+aid-core = { path = "../aid-core" }
+serde_json = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[package.metadata.notes]
+split = "implementation modules moved to aid-core; this crate keeps the CLI shell (cli/, doctor/) and re-exports core modules so all existing `aid_cli::` paths and binary-level tests keep working"

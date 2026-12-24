@@ -1,0 +1,26 @@
+[package]
+name = "aid-core"
+description = "Ace ID core: auth, API client, HTTP, SDK and token store (internal; not published)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "aid_core"
+path = "src/lib.rs"
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+getrandom = { workspace = true }
+ureq = { workspace = true }
+url = { workspace = true }
+terminal_size = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

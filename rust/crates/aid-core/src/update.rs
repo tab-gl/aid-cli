@@ -185,7 +185,7 @@ fn normalise(tag: &str) -> Option<String> {
     parse_version(tag).map(|(major, minor, patch)| format!("{major}.{minor}.{patch}"))
 }
 
-fn read_cache(path: &Path) -> Option<Cache> {
+pub fn read_cache(path: &Path) -> Option<Cache> {
     let raw = storage::read_to_string_checked(path).ok().flatten()?;
     serde_json::from_str(&raw).ok()
 }
@@ -233,7 +233,7 @@ pub fn maybe_notify(argv: &[String]) {
     let message = refresh_and_notice(
         &dir.join(CACHE_FILE),
         util::now_ms(),
-        crate::cli::version(),
+        crate::version(),
         || fetch_latest(&url),
     );
     if let Some(message) = message {

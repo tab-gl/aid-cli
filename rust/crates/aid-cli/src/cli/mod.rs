@@ -12,7 +12,7 @@ pub const ALIASES: [&str; 3] = ["aid", "ace-id", "aidc"];
 
 /// CLI version reported by `--version`.
 pub fn version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+    aid_core::version()
 }
 
 struct GlobalParse {
