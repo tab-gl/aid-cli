@@ -189,7 +189,10 @@ jobs:
           set -euo pipefail
           size=$(stat -c%s "aid-${{ matrix.target }}")
           limit=$((1024 * 1024))
-          echo "binary size: $size bytes (limit $limit)"
+          {
+            echo "binary size: $size bytes (limit $limit)"
+            echo "excess over budget: $((size - limit)) bytes"
+          } | tee /tmp/rpt/gate-size.txt
           [ "$size" -lt "$limit" ] || { echo "BUDGET EXCEEDED: binary >= 1 MiB" >&2; exit 1; }
 
       - name: Gate — cold start < 1 ms (`aid --version`, min of 200)
@@ -210,6 +213,8 @@ jobs:
               best = dt if best is None or dt < best else best
           ms = best / 1e6
           print(f"best spawn->exit: {ms:.3f} ms over 200 runs")
+          with open("/tmp/rpt/gate-cold.txt", "w") as fh:
+              fh.write(f"{ms:.3f} ms")
           assert ms < 1.0, f"cold start budget exceeded: {ms:.3f} ms >= 1 ms"
           PY
 
@@ -257,6 +262,18 @@ jobs:
                 echo '```'
               fi
             done
+            if [ -f /tmp/rpt/gate-size.txt ]; then
+              echo "#### size gate"
+              echo '```'
+              cat /tmp/rpt/gate-size.txt
+              echo '```'
+            fi
+            if [ -f /tmp/rpt/gate-cold.txt ]; then
+              echo "#### cold-start gate"
+              echo '```'
+              cat /tmp/rpt/gate-cold.txt
+              echo '```'
+            fi
           } > body.txt
           gh pr comment "${{ github.event.pull_request.number }}" --body-file body.txt
 

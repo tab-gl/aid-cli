@@ -21,7 +21,13 @@ path = "src/lib.rs"
 
 [dependencies]
 aid-core = { path = "../aid-core" }
+serde = { workspace = true }
 serde_json = { workspace = true }
+# Versions already pinned in Cargo.lock by the pre-split package; adding them
+# explicitly restores the moved sources' direct imports without re-resolution.
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+url = "2"
+getrandom = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
