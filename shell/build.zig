@@ -35,7 +35,7 @@ pub fn build(b: *std.Build) void {
             exe.addObjectFile(.{ .cwd_relative = core_path });
             // Rust std's EH/backtrace machinery references the GCC unwinder
             // (_Unwind_*) on ELF targets; Zig does not pull it implicitly.
-            if (exe.resolved_target.result.os.tag == .linux) {
+            if (target.result.os.tag == .linux) {
                 exe.linkSystemLibrary("gcc_s");
             }
         }
