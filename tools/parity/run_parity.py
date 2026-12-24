@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
-"""Parity harness: run the Rust test expectations against the Blood binary.
+"""Parity harness: byte-identical output contract between the Rust `aid`
+binary and the Zig `aid` shell.
 
 Authority order (per task spec):
-  1. rust/tests/*.rs              — each case maps to a Blood run or gets a reason
+  1. rust/tests/*.rs              — each case maps to a Zig run or gets a reason
   2. docs CONTRACTS.md/COMMANDS.md — JSON + exit-code checks
   3. rust/docs/V2_1_BASELINE.md   — behaviour baseline
   4. --version / --help / errors  — byte-identical strings
 
-This harness is AUTHORED here and must run on a machine with BOTH binaries
-built (cargo build -p aid-cli AND blood build). It cannot execute inside the
-authoring sandbox (no rustc, no bloodc — see blood/PHASE0.md).
+This harness must run on a machine with BOTH binaries built:
+  cargo build -p aid-cli --release      (Rust oracle)
+  zig build -Drelease -Dcore=true       (Zig shell; needs libaid_core.a)
+
+It cannot execute inside the authoring sandbox (no Rust toolchain — see the
+parity report for the host/CI handoff). TLS-bound and live-network cases
+skip with a reason instead of failing.
 
 Usage:
   python3 tools/parity/run_parity.py \
-      --rust /path/to/aid-rust \
-      --blood /path/to/aid-blood \
+      --rust /path/to/rust-aid \
+      --zig /path/to/zig-aid \
       [--filter doctor.cache] \
-      [--update-expectations]   # re-record expected outputs from the RUST binary
+      [--json-out parity-report.json]
 
 Output: pass/fail per case, grouped per command, plus a JSON summary
 (parity-report.json) that CI can diff between runs.
@@ -25,10 +30,31 @@ Output: pass/fail per case, grouped per command, plus a JSON summary
 import argparse
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 import tempfile
+
+# ---------------------------------------------------------------------------
+# Volatile-value scrubbers
+# ---------------------------------------------------------------------------
+# Some outputs legitimately embed process-local values: the running
+# executable's path and wall-clock ISO-8601 timestamps. Those differ between
+# two DIFFERENT binaries (rust aid vs zig aid) and between two runs of the
+# SAME binary, so they are normalised on both sides before comparison. They
+# are environment-derived, not logic-derived, so scrubbing them keeps the
+# byte-identity contract about actual command behaviour.
+
+ISO_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z")
+EXE_PATH_RE = re.compile(r"/[A-Za-z0-9_./@+-]*/aid(?=[\s\x22']|$)")
+
+
+def scrub_volatile(text):
+    text = ISO_TS_RE.sub("<iso8601>", text)
+    text = EXE_PATH_RE.sub("<exe>", text)
+    return text
+
 
 # ---------------------------------------------------------------------------
 # Case model
@@ -48,7 +74,7 @@ class Case:
         self.expect_stderr_contains = expect_stderr_contains
         self.setup = setup or []            # fixture files: (path, content, mode)
         self.env = env or {}
-        self.reason = reason                # set when the case cannot run in Blood
+        self.reason = reason                # set when the case cannot run (live network/TLS)
         self.rust_test = rust_test          # oracle: rust/tests/*.rs test name
 
 
@@ -82,27 +108,32 @@ def run_case(case, binary, workdir):
     }
 
 
-def compare(case, rust_out, blood_out):
+def compare(case, rust_out, zig_out):
     """Byte-identity contract: same input -> same exit code, same stdout bytes,
-    same stderr bytes. Returns a list of mismatch descriptions."""
+    same stderr bytes (volatile exe paths and wall-clock timestamps are
+    normalised on both sides first). Returns mismatch descriptions."""
+    rust_stdout = scrub_volatile(rust_out["stdout"])
+    zig_stdout = scrub_volatile(zig_out["stdout"])
+    rust_stderr = scrub_volatile(rust_out["stderr"])
+    zig_stderr = scrub_volatile(zig_out["stderr"])
     diffs = []
-    if rust_out["exit"] != blood_out["exit"]:
-        diffs.append(f"exit: rust={rust_out['exit']} blood={blood_out['exit']}")
+    if rust_out["exit"] != zig_out["exit"]:
+        diffs.append(f"exit: rust={rust_out['exit']} zig={zig_out['exit']}")
     if case.expect_stdout is not None:
-        for name, out in (("rust", rust_out), ("blood", blood_out)):
-            if out["stdout"] != case.expect_stdout:
+        for name, out in (("rust", rust_stdout), ("zig", zig_stdout)):
+            if out != case.expect_stdout:
                 diffs.append(f"{name} stdout != expected")
-    if rust_out["stdout"] != blood_out["stdout"]:
+    if rust_stdout != zig_stdout:
         diffs.append("stdout bytes differ")
-    if rust_out["stderr"] != blood_out["stderr"]:
+    if rust_stderr != zig_stderr:
         diffs.append("stderr bytes differ")
     if case.expect_json is not None:
         try:
-            got = json.loads(blood_out["stdout"])
+            got = json.loads(zig_stdout)
             if got != case.expect_json:
-                diffs.append("blood JSON != expected JSON")
+                diffs.append("zig JSON != expected JSON")
         except json.JSONDecodeError:
-            diffs.append("blood stdout is not valid JSON")
+            diffs.append("zig stdout is not valid JSON")
     return diffs
 
 
@@ -127,7 +158,6 @@ def build_cases():
 
     # --- doctor (offline surface; auth/network reproduce --offline messages) --
     cases.append(Case("doctor/json", ["doctor", "--json", "--offline"], 0,
-                      expect_exit=0,
                       rust_test="doctor_offline_json"))
     cases.append(Case("doctor/json_fix_dry", ["doctor", "--json", "--offline", "--fix", "--dry-run"], 0))
     cases.append(Case("doctor/check_config", ["doctor", "--offline", "--check", "configuration"], 0))
@@ -142,8 +172,7 @@ def build_cases():
 
     # --- cache ----------------------------------------------------------------
     cases.append(Case("cache/status_empty", ["cache", "status"], 0))
-    cases.append(Case("cache/status_json", ["cache", "status", "--json"], 0,
-                      expect_exit=0))
+    cases.append(Case("cache/status_json", ["cache", "status", "--json"], 0))
     cases.append(Case("cache/status_entries", ["cache", "status"], 0,
                       setup=[("xdg-config/aidc/update-check.json",
                               '{"checked_at_ms":1766000000000,"latest":null}', 0o600)]))
@@ -182,9 +211,25 @@ def build_cases():
     cases.append(Case("chain/double", ["--version", ";;", "--version"], 0))
     cases.append(Case("chain/escaped", ["--version", "\\;", "cache", "status"], 0))
 
-    # --- intentionally absent from Blood (parity reason recorded) -------------
+    # --- offline surface added with the Zig port (both binaries must agree) ---
+    cases.append(Case("project/list", ["project", "list"], 0))
+    cases.append(Case("project/current_unlinked", ["project", "current"], 1))
+    cases.append(Case("migrate/status", ["migrate", "status"], 0))
+    cases.append(Case("config/path", ["config", "path"], 0))
+    cases.append(Case("config/show", ["config", "show"], 0))
+    cases.append(Case("config/profile", ["config", "profile"], 0))
+    cases.append(Case("completions/bash", ["completions", "bash"], 0))
+    cases.append(Case("sdk/status_vanilla", ["sdk", "status"], 0))
+    cases.append(Case("sdk/status_build", ["sdk", "status"], 0,
+                      setup=[("package.json", '{"name":"p","dependencies":{"ace-id":"^2.0.0"}}', 0o644)]))
+    cases.append(Case("doctor/invalid_tokens", ["doctor", "--offline", "--check", "auth"], 0,
+                      setup=[("xdg-config/aidc/tokens.json", "{invalid json", 0o600)]))
+    cases.append(Case("doctor/repair_plan", ["doctor", "--offline", "--fix", "--dry-run"], 0,
+                      setup=[(".aid.json", '{"app_id":"app_1","issuer":"https://identity.ace-base.cc"}\n', 0o644)]))
+
+    # --- intentionally network/live-bound (parity reason recorded) -----------
     blocked = [
-        ("login/oauth_flow", "PKCE + HTTPS OAuth: Blood TLS unaudited (PHASE0 STOP rule)"),
+        ("login/oauth_flow", "interactive browser + live issuer OAuth"),
         ("setup/wizard", "drives OAuth + network install"),
         ("link/app", "requires authenticated API"),
         ("sync/remote", "requires authenticated API"),
@@ -192,9 +237,9 @@ def build_cases():
         ("clients/rotate", "requires authenticated API"),
         ("whoami/session", "requires authenticated API"),
         ("test-auth/probe", "requires authenticated API"),
-        ("network/diagnose", "DNS/TCP/TLS probes: TLS unaudited"),
-        ("upgrade/install", "downloads release over HTTPS; checksum path is local-only"),
-        ("sdk/install", "downloads Android .aar over HTTPS"),
+        ("network/diagnose", "live DNS/TCP/TLS probes"),
+        ("upgrade/install", "downloads release over HTTPS (live network)"),
+        ("sdk/install", "downloads Android .aar over HTTPS (live network)"),
         ("doctor/online", "live issuer reachability + update availability over HTTPS"),
     ]
     for case_id, reason in blocked:
@@ -210,7 +255,7 @@ def build_cases():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rust", required=True, help="path to the Rust aid binary")
-    ap.add_argument("--blood", required=True, help="path to the Blood aid binary")
+    ap.add_argument("--zig", required=True, help="path to the Zig aid binary")
     ap.add_argument("--filter", default=None)
     ap.add_argument("--json-out", default="parity-report.json")
     args = ap.parse_args()
@@ -227,8 +272,8 @@ def main():
                 skipped += 1
                 continue
             rust_out = run_case(case, args.rust, workdir)
-            blood_out = run_case(case, args.blood, workdir)
-            diffs = compare(case, rust_out, blood_out)
+            zig_out = run_case(case, args.zig, workdir)
+            diffs = compare(case, rust_out, zig_out)
             status = "pass" if not diffs else "fail"
             if status == "pass":
                 passed += 1
@@ -238,7 +283,7 @@ def main():
                 "id": case.case_id,
                 "status": status,
                 "rust_test": case.rust_test,
-                "exit": {"rust": rust_out["exit"], "blood": blood_out["exit"]},
+                "exit": {"rust": rust_out["exit"], "zig": zig_out["exit"]},
                 "diffs": diffs,
             })
             mark = "PASS" if status == "pass" else "FAIL"
