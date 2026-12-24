@@ -1,0 +1,154 @@
+name: Release Distribution
+
+# Publishes an existing GitHub release to the distribution channels:
+#   - R2: dl.ace-base.cc/aid/v<version>/<binary> + SHA256SUMS + install.sh + latest
+#   - apt repo: dl.ace-base.cc/apt (pool/, dists/, ace-base.gpg)
+#   - Homebrew tap (tab-gl/homebrew-tap) and Scoop bucket (tab-gl/scoop-bucket)
+#
+# Runs automatically after a stable tag, or on demand to backfill an old release.
+# npm and crates.io are no longer used.
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+      - '!*-*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to publish (e.g. v2.1.0)'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-distribution-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish release to R2, apt, brew, scoop
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve version
+        id: ver
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.tag || github.ref_name }}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "not a stable tag: $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Download release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          gh release download "${{ steps.ver.outputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'aid-*' --pattern 'SHA256SUMS' \
+            --dir assets
+          ls -la assets
+
+      - name: Verify checksums
+        run: |
+          set -euo pipefail
+          cd assets
+          sha256sum -c SHA256SUMS
+
+      - name: Upload binaries to R2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          ver="${{ steps.ver.outputs.version }}"
+          for f in assets/aid-* assets/SHA256SUMS; do
+            npx --yes wrangler@4 r2 object put "ace/aid/v$ver/$(basename "$f")" \
+              --file "$f" --remote
+          done
+          npx --yes wrangler@4 r2 object put ace/aid/install.sh \
+            --file install.sh --content-type text/plain --remote
+          printf '%s' "$ver" > /tmp/latest
+          npx --yes wrangler@4 r2 object put ace/aid/latest \
+            --file /tmp/latest --content-type text/plain --remote
+
+      - name: Build apt repository
+        run: bash .github/scripts/build_apt_repo.sh assets apt-out "${{ steps.ver.outputs.version }}"
+
+      - name: Sign apt repository
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$(mktemp -d)"
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          key_id="$(gpg --list-secret-keys --with-colons | awk -F: '/^sec/{print $5; exit}')"
+          echo "$key_id" > /tmp/keyid
+          if [ -n "${GPG_PASSPHRASE:-}" ]; then
+            printf '%s' "$GPG_PASSPHRASE" > /tmp/pass
+            gpg --batch --pinentry-mode loopback --passphrase-file /tmp/pass \
+              --clearsign -o apt-out/dists/stable/InRelease apt-out/dists/stable/Release
+          else
+            gpg --batch --yes --clearsign -o apt-out/dists/stable/InRelease apt-out/dists/stable/Release
+          fi
+          gpg --batch --armor --export "$key_id" > apt-out/ace-base.gpg
+
+      - name: Upload apt repository to R2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          cd apt-out
+          find . -type f -print0 | while IFS= read -r -d '' f; do
+            rel="${f#./}"
+            npx --yes wrangler@4 r2 object put "ace/apt/$rel" --file "$f" --remote
+          done
+
+      - name: Update Homebrew tap and Scoop bucket
+        env:
+          DIST_TOKEN: ${{ secrets.DIST_TOKEN }}
+        run: |
+          set -euo pipefail
+          ver="${{ steps.ver.outputs.version }}"
+          tag="${{ steps.ver.outputs.tag }}"
+
+          git config --global user.name "ace-base-bot"
+          git config --global user.email "bot@ace-base.cc"
+
+          git clone "https://x-access-token:${DIST_TOKEN}@github.com/tab-gl/homebrew-tap.git" tap
+          python3 .github/scripts/update_distribution.py assets "$ver" tap/Formula/aid.rb scoop.json
+          cp scoop.json /tmp/scoop-aid.json
+          git -C tap add Formula/aid.rb
+          if ! git -C tap diff --cached --quiet; then
+            git -C tap commit -m "aid $ver"
+            git -C tap push
+          else
+            echo "tap unchanged"
+          fi
+
+          git clone "https://x-access-token:${DIST_TOKEN}@github.com/tab-gl/scoop-bucket.git" bucket
+          cp /tmp/scoop-aid.json bucket/bucket/aid.json
+          git -C bucket add bucket/aid.json
+          if ! git -C bucket diff --cached --quiet; then
+            git -C bucket commit -m "aid $ver"
+            git -C bucket push
+          else
+            echo "bucket unchanged"
+          fi
+
+      - name: Smoke test the installer
+        run: |
+          set -euo pipefail
+          curl -fsSL https://dl.ace-base.cc/aid/install.sh -o /tmp/install.sh
+          sh /tmp/install.sh --version "${{ steps.ver.outputs.version }}"
+          ~/.local/bin/aid --version
