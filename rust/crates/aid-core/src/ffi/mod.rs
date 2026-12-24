@@ -54,7 +54,7 @@ unsafe fn str_out(out_json: *mut *mut c_char, value: &serde_json::Value) -> i32 
 }
 
 fn error_json(err: &AidError) -> serde_json::Value {
-    let mut object = err.to_json();
+    let mut object = err.details().to_json();
     // Normalise to a {"ok":false, ...} envelope so shell callers branch on one key.
     if let serde_json::Value::Object(map) = &mut object {
         map.insert("ok".to_string(), serde_json::Value::Bool(false));
@@ -115,7 +115,7 @@ pub extern "C" fn aid_login(
         match result {
             Ok(Ok(value)) => str_out(out_json, &value),
             Ok(Err(err)) => {
-                let mut payload = error_json(&err);
+                let payload = error_json(&err);
                 str_out(out_json, &payload)
             }
             Err(_) => {
@@ -260,14 +260,15 @@ fn api_call_inner(method: &str, path: &str, body_json: &str) -> Result<serde_jso
     if let Some(verb) = method.strip_prefix("PROBE:") {
         return probe_call_inner(verb, path);
     }
-    use crate::api::{api_fetch, ApiResponse};
+    use crate::api::client::{api_fetch, ApiResponse, Method};
     let config = Config::from_env()?;
+    // `Method` is the crate enum consumed by api_fetch (no PUT variant —
+    // the API surface is GET/POST/PATCH/DELETE).
     let verb = match method.to_ascii_uppercase().as_str() {
-        "GET" => ureq::Method::GET,
-        "POST" => ureq::Method::POST,
-        "PUT" => ureq::Method::PUT,
-        "PATCH" => ureq::Method::PATCH,
-        "DELETE" => ureq::Method::DELETE,
+        "GET" => Method::Get,
+        "POST" => Method::Post,
+        "PATCH" => Method::Patch,
+        "DELETE" => Method::Delete,
         other => {
             return Err(AidError::new(format!(
                 "Unsupported API method: {other}."
@@ -318,7 +319,7 @@ fn api_call_inner(method: &str, path: &str, body_json: &str) -> Result<serde_jso
 fn probe_call_inner(verb: &str, path: &str) -> Result<serde_json::Value, AidError> {
     use crate::http::{HttpError, Request};
     use crate::util;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let fetch_mode = verb.to_ascii_uppercase().ends_with(":FETCH");
     let verb = verb.trim_end_matches(":FETCH");
