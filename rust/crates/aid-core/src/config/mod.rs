@@ -146,7 +146,7 @@ impl Config {
     }
 }
 
-pub(crate) fn normalize_issuer(value: &str) -> Result<String> {
+pub fn normalize_issuer(value: &str) -> Result<String> {
     let url = Url::parse(value)
         .map_err(|_| AidError::new("AIDC_ISSUER must be a valid absolute URL."))?;
 
@@ -171,7 +171,7 @@ pub(crate) fn normalize_issuer(value: &str) -> Result<String> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
-pub(crate) fn parse_port(value: Option<&str>) -> Result<u16> {
+pub fn parse_port(value: Option<&str>) -> Result<u16> {
     match value {
         None | Some("") => Ok(DEFAULT_CALLBACK_PORT),
         Some(raw) => {
