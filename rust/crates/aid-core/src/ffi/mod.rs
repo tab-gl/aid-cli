@@ -68,7 +68,7 @@ fn error_json(err: &AidError) -> serde_json::Value {
 /// printed the URL and its spinner. Core owns all PKCE crypto; the shell
 /// never sees token material.
 #[no_mangle]
-pub extern "C" fn aid_login_prepare(out_json: *mut *mut c_char) -> i32 {
+pub unsafe extern "C" fn aid_login_prepare(out_json: *mut *mut c_char) -> i32 {
     match login_prepare_inner() {
         Ok(value) => unsafe { str_out(out_json, &value) },
         Err(err) => unsafe { str_out(out_json, &error_json(&err)) },
@@ -101,7 +101,7 @@ fn login_prepare_inner() -> Result<serde_json::Value, AidError> {
 /// so the shell can display the URL while phase 2 blocks on the browser. When
 /// all three are NULL/empty, phase 1 runs internally (single-call usage).
 #[no_mangle]
-pub extern "C" fn aid_login(
+pub unsafe extern "C" fn aid_login(
     authorize_url: *const c_char,
     verifier: *const c_char,
     state: *const c_char,
@@ -167,7 +167,7 @@ fn login_inner(authorize_url_in: &str, verifier_in: &str, state_in: &str) -> Res
 
 /// Delete the stored session (`aid logout`). Idempotent.
 #[no_mangle]
-pub extern "C" fn aid_logout(out_json: *mut *mut c_char) -> i32 {
+pub unsafe extern "C" fn aid_logout(out_json: *mut *mut c_char) -> i32 {
     match token::clear() {
         Ok(()) => unsafe { str_out(out_json, &serde_json::json!({ "ok": true })) },
         Err(err) => unsafe { str_out(out_json, &error_json(&err)) },
@@ -176,7 +176,7 @@ pub extern "C" fn aid_logout(out_json: *mut *mut c_char) -> i32 {
 
 /// Fetch `/me` and return the normalised account payload (`aid whoami --json`).
 #[no_mangle]
-pub extern "C" fn aid_me(out_json: *mut *mut c_char) -> i32 {
+pub unsafe extern "C" fn aid_me(out_json: *mut *mut c_char) -> i32 {
     match me_inner() {
         Ok(value) => unsafe { str_out(out_json, &value) },
         Err(err) => unsafe { str_out(out_json, &error_json(&err)) },
@@ -213,7 +213,7 @@ fn me_inner() -> Result<serde_json::Value, AidError> {
 
 /// Force a token refresh using the stored refresh token.
 #[no_mangle]
-pub extern "C" fn aid_refresh(out_json: *mut *mut c_char) -> i32 {
+pub unsafe extern "C" fn aid_refresh(out_json: *mut *mut c_char) -> i32 {
     match refresh_inner() {
         Ok(value) => unsafe { str_out(out_json, &value) },
         Err(err) => unsafe { str_out(out_json, &error_json(&err)) },
@@ -241,7 +241,7 @@ fn refresh_inner() -> Result<serde_json::Value, AidError> {
 ///   so the shell can reproduce `api_json` semantics *and* the custom 404
 ///   handling of `apps delete` / `clients delete`.
 #[no_mangle]
-pub extern "C" fn aid_api_call(
+pub unsafe extern "C" fn aid_api_call(
     method: *const c_char,
     path: *const c_char,
     body_json: *const c_char,
@@ -323,7 +323,7 @@ fn probe_call_inner(verb: &str, path: &str) -> Result<serde_json::Value, AidErro
 
     let fetch_mode = verb.to_ascii_uppercase().ends_with(":FETCH");
     let verb = verb.trim_end_matches(":FETCH");
-    if verb.to_ascii_uppercase() != "GET" {
+    if !verb.eq_ignore_ascii_case("GET") {
         return Err(AidError::new("Probe supports GET only."));
     }
     let config = Config::from_env()?;
@@ -401,7 +401,7 @@ fn probe_call_inner(verb: &str, path: &str) -> Result<serde_json::Value, AidErro
 /// Read-only inspection of the stored session (never touches the network,
 /// never writes). Mirrors what `aid doctor` reports about the session.
 #[no_mangle]
-pub extern "C" fn aid_token_status(out_json: *mut *mut c_char) -> i32 {
+pub unsafe extern "C" fn aid_token_status(out_json: *mut *mut c_char) -> i32 {
     match token_status_inner() {
         Ok(value) => unsafe { str_out(out_json, &value) },
         Err(err) => unsafe { str_out(out_json, &error_json(&err)) },
@@ -456,7 +456,7 @@ fn token_status_inner() -> Result<serde_json::Value, AidError> {
 /// Respects `AIDC_NO_UPDATE_CHECK`, `CI`, and the permitted-update-URL rules
 /// exactly like `update::maybe_notify`, but returns JSON instead of printing.
 #[no_mangle]
-pub extern "C" fn aid_update_check(
+pub unsafe extern "C" fn aid_update_check(
     current_version: *const c_char,
     out_json: *mut *mut c_char,
 ) -> i32 {
@@ -508,7 +508,7 @@ fn update_check_inner(current: &str) -> Result<serde_json::Value, AidError> {
 /// `ptr` must be a pointer previously handed out through an `out_json`
 /// parameter (or NULL, which is a no-op).
 #[no_mangle]
-pub extern "C" fn aid_free(ptr: *mut c_char) {
+pub unsafe extern "C" fn aid_free(ptr: *mut c_char) {
     if !ptr.is_null() {
         unsafe {
             drop(CString::from_raw(ptr));
