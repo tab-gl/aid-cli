@@ -135,6 +135,9 @@ jobs:
           name: libaid_core-Linux-X64
           path: rust/target/release
 
+      - name: Prepare triage captures
+        run: mkdir -p /tmp/rpt
+
       - name: Cross-build core staticlib for ${{ matrix.target }}
         if: matrix.target != 'native'
         working-directory: rust
@@ -147,14 +150,16 @@ jobs:
           esac
           rustup toolchain install 1.88.0 --profile minimal >/dev/null 2>&1 || true
           rustup target add "$triple"
-          cargo build -p aid-core --release --target "$triple"
+          set -o pipefail
+          cargo build -p aid-core --release --target "$triple" 2>&1 | tee /tmp/rpt/cross-core.txt
           cp "target/$triple/release/libaid_core.a" ../rust/target/release/libaid_core.a
 
       - name: Build aid (zig build -Drelease -Dcore=true)
         run: |
-          set -euo pipefail
+          set -o pipefail
           cd shell
           ZIG="python3 -m ziglang"
+          (
           case "${{ matrix.target }}" in
             # Gates measure the SHIPPING configuration: ReleaseFast + strip +
             # baseline CPU (the same flags the release workflow distributes).
@@ -163,6 +168,7 @@ jobs:
             aarch64-linux-gnu)  $ZIG build -Drelease -Dcore=true -Dtarget=aarch64-linux-gnu ;;
             x86_64-windows-gnu) $ZIG build -Drelease -Dcore=true -Dtarget=x86_64-windows-gnu ;;
           esac
+          ) 2>&1 | tee /tmp/rpt/build-aid.txt
           cp zig-out/bin/aid "../aid-${{ matrix.target }}"
 
       - name: Zig unit tests (host only)
@@ -228,6 +234,24 @@ jobs:
           print("fuzzed argv: 500 vectors, no panics/crashes")
           PY
 
+      - name: Report job failure output to PR
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "### zig shell (${{ matrix.target }}) failure output"
+            for f in /tmp/rpt/cross-core.txt /tmp/rpt/build-aid.txt; do
+              if [ -f "$f" ]; then
+                echo "#### $f (tail)"
+                echo '```'
+                tail -c 9000 "$f"
+                echo '```'
+              fi
+            done
+          } > body.txt
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file body.txt
+
       - name: Upload aid binary
         uses: actions/upload-artifact@v4
         with:
@@ -256,7 +280,9 @@ jobs:
 
       - name: Build Rust oracle binary
         working-directory: rust
-        run: cargo build -p aid-cli --release
+        run: |
+          set -o pipefail
+          cargo build -p aid-cli --release 2>&1 | tee /tmp/rpt-oracle.txt
 
       - name: Build Zig binary (real core staticlib)
         run: |
@@ -284,10 +310,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           {
-            echo '### parity harness failure output'
-            echo '```'
-            tail -c 55000 parity-output.txt
-            echo '```'
+            echo '### parity job failure output'
+            if [ -f /tmp/rpt-oracle.txt ]; then
+              echo '#### cargo build -p aid-cli (tail)'
+              echo '```'
+              tail -c 9000 /tmp/rpt-oracle.txt
+              echo '```'
+            fi
+            if [ -f parity-output.txt ]; then
+              echo '#### parity harness (tail)'
+              echo '```'
+              tail -c 45000 parity-output.txt
+              echo '```'
+            fi
           } > body.txt
           gh pr comment "${{ github.event.pull_request.number }}" --body-file body.txt
 
