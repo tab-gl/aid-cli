@@ -28,6 +28,7 @@ Output: pass/fail per case, grouped per command, plus a JSON summary
 """
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -290,6 +291,20 @@ def main():
             print(f"[{mark}] {case.case_id}")
             for d in diffs:
                 print(f"       - {d}")
+            if any("bytes differ" in d for d in diffs):
+                for label in ("stdout", "stderr"):
+                    if rust_out[label] != zig_out[label]:
+                        show = list(difflib.unified_diff(
+                            scrub_volatile(rust_out[label]).splitlines()[:500],
+                            scrub_volatile(zig_out[label]).splitlines()[:500],
+                            fromfile=f"rust {label}", tofile=f"zig {label}",
+                            lineterm=""))
+                        cap = 24
+                        extra = len(show) - cap
+                        for line in show[:cap]:
+                            print("       " + line)
+                        if extra > 0:
+                            print(f"       ... ({extra} more diff lines truncated)")
 
     print(f"\n{passed} passed, {failed} failed, {skipped} skipped-with-reason")
     with open(args.json_out, "w") as fh:

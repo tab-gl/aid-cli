@@ -201,24 +201,33 @@ jobs:
       - name: Gate — cold start < 1 ms (`aid --version`, min of 200)
         if: matrix.target == 'native'
         run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import subprocess, time, os
+          set -o pipefail
+          { ./aid-native --version; echo "launch exit: $?"; } > /tmp/rpt/gate-cold-full.txt 2>&1 || true
+          python3 - <<'PY' 2>&1 | tee /tmp/rpt/gate-cold.txt
+          import subprocess, time, os, traceback
           binary = "aid-native"
-          # Warm-up (page cache, dynamic loader)
-          for _ in range(20):
-              subprocess.run([binary, "--version"], check=True, capture_output=True)
-          best = None
-          for _ in range(200):
-              t0 = time.perf_counter_ns()
-              subprocess.run([binary, "--version"], check=True, capture_output=True)
-              dt = time.perf_counter_ns() - t0
-              best = dt if best is None or dt < best else best
-          ms = best / 1e6
-          print(f"best spawn->exit: {ms:.3f} ms over 200 runs")
-          with open("/tmp/rpt/gate-cold.txt", "w") as fh:
-              fh.write(f"{ms:.3f} ms")
-          assert ms < 1.0, f"cold start budget exceeded: {ms:.3f} ms >= 1 ms"
+          try:
+              launch = subprocess.run([binary, "--version"], capture_output=True, text=True)
+              print(f"launch: exit={launch.returncode} out={launch.stdout!r} err={launch.stderr[:200]!r}")
+              # Warm-up (page cache, dynamic loader)
+              for _ in range(20):
+                  subprocess.run([binary, "--version"], check=True, capture_output=True)
+              best = None
+              for _ in range(200):
+                  t0 = time.perf_counter_ns()
+                  subprocess.run([binary, "--version"], check=True, capture_output=True)
+                  dt = time.perf_counter_ns() - t0
+                  best = dt if best is None or dt < best else best
+              ms = best / 1e6
+              print(f"best spawn->exit: {ms:.3f} ms over 200 runs")
+              assert ms < 1.0, f"cold start budget exceeded: {ms:.3f} ms >= 1 ms"
+          except AssertionError as exc:
+              print(f"COLD-START GATE FAILED: {exc}")
+              raise
+          except Exception:
+              print("COLD-START GATE ERROR:")
+              traceback.print_exc()
+              raise SystemExit(1)
           PY
 
       - name: Gate — no panics on fuzzed argv (500 vectors)
@@ -275,6 +284,12 @@ jobs:
               echo "#### cold-start gate"
               echo '```'
               cat /tmp/rpt/gate-cold.txt
+              echo '```'
+            fi
+            if [ -f /tmp/rpt/gate-cold-full.txt ]; then
+              echo "#### cold-start launch probe"
+              echo '```'
+              cat /tmp/rpt/gate-cold-full.txt
               echo '```'
             fi
           } > body.txt
