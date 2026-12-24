@@ -3,7 +3,7 @@ name: CI
 # One matrix, two pinned toolchains (Zig 0.14.1 shell + Rust 1.88.0 core),
 # with the task budgets enforced as hard gates:
 #   * cold start < 1 ms for `aid --version` (min-of-N wall time)
-#   * binary size < 1 MiB (ReleaseFast, stripped)
+#   * binary size < 4 MiB (ReleaseFast, stripped; rustls+ring core ~2.9 MiB)
 #   * no panics on fuzzed argv (500 random argv vectors)
 # plus: unit tests (Rust core + Zig shell), fmt/clippy, the parity harness
 # (Rust binary vs Zig binary, byte-identical stdout/stderr/exit), and an FFI
@@ -183,17 +183,20 @@ jobs:
         if: matrix.target == 'native'
         run: cd shell && python3 -m ziglang build test --summary all
 
-      - name: Gate — binary size < 1 MiB
+      # 4 MiB budget (owner decision): the real rustls+ring core measures
+      # 3,018,328 bytes; the original 1 MiB target predates the FFI core and
+      # was only achievable with the linkage-stub archive.
+      - name: Gate — binary size < 4 MiB
         if: matrix.target == 'native'
         run: |
           set -euo pipefail
           size=$(stat -c%s "aid-${{ matrix.target }}")
-          limit=$((1024 * 1024))
+          limit=$((4 * 1024 * 1024))
           {
             echo "binary size: $size bytes (limit $limit)"
-            echo "excess over budget: $((size - limit)) bytes"
+            echo "headroom under budget: $((limit - size)) bytes"
           } | tee /tmp/rpt/gate-size.txt
-          [ "$size" -lt "$limit" ] || { echo "BUDGET EXCEEDED: binary >= 1 MiB" >&2; exit 1; }
+          [ "$size" -lt "$limit" ] || { echo "BUDGET EXCEEDED: binary >= 4 MiB" >&2; exit 1; }
 
       - name: Gate — cold start < 1 ms (`aid --version`, min of 200)
         if: matrix.target == 'native'
@@ -308,6 +311,14 @@ jobs:
         run: |
           set -o pipefail
           cargo build -p aid-cli --release 2>&1 | tee /tmp/rpt-oracle.txt
+
+      # -p aid-cli builds aid-core only as an rlib dependency; the C-ABI
+      # staticlib archive must be built explicitly for the Zig link.
+      - name: Build core staticlib
+        working-directory: rust
+        run: |
+          set -o pipefail
+          cargo build -p aid-core --release 2>&1 | tee /tmp/rpt-core.txt
 
       - name: Build Zig binary (real core staticlib)
         run: |

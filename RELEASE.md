@@ -29,7 +29,8 @@ Push the release branch/tag — CI (`.github/workflows/ci.yml`) is the gate:
 - **rust-core job:** fmt/clippy/test of `aid-core` at the pinned 1.88.0
   toolchain, staticlib build, FFI symbol contract (9 exports via `nm`).
 - **zig-shell job:** pinned 0.14.1 build, unit tests, and the budget gates —
-  binary < 1 MiB, cold start < 1 ms (min of 200), 500 fuzzed argv vectors
+  binary < 4 MiB (real rustls+ring core measures ~2.9 MiB), cold start < 1 ms
+  (min of 200), 500 fuzzed argv vectors
   with no panics — measured on the shipping config
   (`-Drelease -Dcore=true -Dcpu=baseline`).
 - **parity job:** builds the Rust oracle binary and the Zig binary **with the

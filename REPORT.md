@@ -12,7 +12,7 @@ CLI ships as static binaries from a public dist host.
 | Check | Result | How |
 |---|---|---|
 | Zig unit tests | **44/44 passed** (`zig build test --summary all`: 3/3 steps, 44 tests) | real run, this sandbox |
-| Binary size (shipping config: ReleaseFast + strip + `-Dcpu=baseline` + stub core) | **1,038,024 bytes** (< 1 MiB gate) | `stat` on built binary |
+| Binary size (shipping config: ReleaseFast + strip + `-Dcpu=baseline`) | **1,038,024 bytes with stub core**; CI-measured **3,018,328 bytes with the real rustls+ring core** (< 4 MiB gate, owner-approved) | `stat` locally (stub); CI gate log (real core) |
 | Cold start | **0.988 ms** min-of-200 spawn→exit for `aid --version` (< 1 ms gate) | gate script, this machine |
 | Parity harness self-smoke | **49 passed, 0 failed, 12 skipped-with-reason** | `run_parity.py --rust <zig> --zig <zig>` (mechanical validation) |
 | Golden output tests | **21/21, deterministic across 2 runs** | `tools/golden/run_golden.py`, real pty at 40/80/120 cols |
@@ -76,7 +76,10 @@ parity is proven on a host with both toolchains, the owner deprecates it
 
 `.github/workflows/ci.yml` — one matrix, two pinned toolchains
 (pip `ziglang==0.14.1`, Rust `1.88.0` via `rust-toolchain.toml`, with pin
-checks). Budgets as hard gates: binary < 1 MiB, cold start < 1 ms (min-of-200),
+checks). Budgets as hard gates: binary < 4 MiB (the original 1 MiB target
+predates the FFI core and was only achievable with the linkage stub; the real
+rustls+ring core measures 3,018,328 bytes — owner approved 4 MiB), cold start
+< 1 ms (min-of-200),
 500 fuzzed argv vectors with no panics, FFI symbol contract (9 exports via
 `nm`), parity harness green. Cross-target jobs build the real core staticlib
 per triple and link it via `zig build -Dcore-path=…`. Size/cold-start gates
@@ -107,9 +110,8 @@ cols, colour on/off, Unicode/`--ascii`, `--json`, zero-escape assertions).
 1. **No Rust 1.88.0 toolchain in this sandbox** — real Rust-vs-Zig parity run,
    real-core size/cold-start measurement, and PROBE-mode compilation need a
    host with cargo (the CI `parity` job does all three automatically).
-2. **Real core size risk:** rustls-linked `libaid_core.a` will add to the
-   1 MiB budget; only the referenced objects are linked, but the true number
-   is unmeasured until the CI parity job runs.
+2. ~~Real core size risk~~ RESOLVED: measured 3,018,328 bytes (2.88 MiB) with
+   the real rustls+ring core in CI; size gate set to 4 MiB by owner decision.
 3. Public dist host DNS (`dist.tab-gl.dev` / mirror repo) must be provisioned
    by the owner (`AIDC_DIST_TOKEN`, optional R2 secrets/vars).
 
