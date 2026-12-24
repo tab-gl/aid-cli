@@ -119,5 +119,12 @@ cols, colour on/off, Unicode/`--ascii`, `--json`, zero-escape assertions).
    Rust-vs-Zig run and real-core budget gates with no further changes.
 2. Triage any byte-diffs the real oracle surfaces (expected to be minor;
    corpus fixtures already cover the offline surface).
-3. Provision the public dist host + secrets; cut `v2.1.0-rc.1`.
-4. After parity green: deprecate the Rust `aid-cli` binary crate (core stays).
+3. Provision the public dist host + secrets; follow
+   [RELEASE.md](RELEASE.md) to cut `v2.1.0-rc.1` (order: parity+FFI CI
+   green → binaries+checksums verified → mirror provisioned → GitHub
+   prerelease → channels connected → stable `v2.1.0` after validation).
+4. `rust/` stays in the repository as the reference implementation and
+   parity oracle (see [rust/README.md](rust/README.md)); the Rust *binary*
+   crate is deprecated only after parity green + migration complete, and
+   never released or packaged. `aid-core` remains a live build dependency
+   of the Zig shell.

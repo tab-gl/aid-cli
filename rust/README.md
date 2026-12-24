@@ -1,4 +1,23 @@
-# Ace ID CLI v2 (Rust)
+# Ace ID CLI v2 (Rust) — reference implementation & parity oracle
+
+> **Role of this directory (post Zig-shell pivot):** `rust/` is the frozen
+> reference implementation and the parity oracle for the now-primary Zig CLI
+> in [`shell/`](../shell). It is **not released and not packaged** — no
+> crates.io, no npm, no binaries from this tree. Users install the compiled
+> `aid` binaries (see the root [README](../README.md)); maintainers keep this
+> tree for regression checking: `tools/parity/run_parity.py` compares the
+> Rust binary's behaviour against the Zig binary's, byte for byte.
+>
+> **Removal criteria (owner decision, all three required):** real
+> Rust-vs-Zig parity is green in CI, the migration is complete
+> (channels serving the Zig binary), and this tree is no longer needed for
+> regression checks. Do **not** delete it early: the reference
+> implementation is what stops a regression from being promoted to a
+> feature.
+>
+> The `aid-core` library (`crates/aid-core`) remains a live build dependency:
+> the Zig shell links it as a staticlib over the C ABI. Only the Rust
+> *binary* crate (`crates/aid-cli`) is superseded, and only after parity.
 
 A complete Rust implementation of the Ace ID CLI. It is a separate, independently
 releasable program from the Node.js v1 CLI: same commands, same configuration
