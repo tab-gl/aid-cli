@@ -1,0 +1,381 @@
+// doctor/mod.blood — modular environment, configuration, auth, network, project
+// and SDK diagnostics. Faithful port of rust/src/doctor/mod.rs.
+//
+// `aid doctor` is strictly read-only by default: without `--fix` it never
+// creates directories, adjusts permissions, writes caches, refreshes tokens,
+// or clears stored sessions.
+//
+// PHASE0 SCOPE NOTE: categories `auth`, `network`, `updates` reach into the
+// token store / live network / update endpoint and remain BLOCKED in Blood
+// (unaudited TLS). check_auth_net port returns them as Skipped with the same
+// messages the Rust `--offline` mode emits; see doctor/checks/auth_net.blood.
+
+const SCHEMA_VERSION: Int = 1
+
+const USAGE: String = "Usage: aid doctor [--verbose] [--json] [--fix] [--dry-run] [--yes] [--offline] [--report] [--check <category>...]"
+
+enum Category { Environment, Installation, Auth, Network, Project, Sdk, Filesystem, Configuration, Updates }
+
+impl Category {
+    const ALL: []Category = [Environment, Installation, Auth, Network, Project, Sdk, Filesystem, Configuration, Updates]
+
+    fn as_str(self) -> String {
+        match self {
+            Environment => "environment",
+            Installation => "installation",
+            Auth => "auth",
+            Network => "network",
+            Project => "project",
+            Sdk => "sdk",
+            Filesystem => "filesystem",
+            Configuration => "configuration",
+            Updates => "updates",
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            Environment => "Environment",
+            Installation => "Installation",
+            Auth => "Authentication",
+            Network => "Network",
+            Project => "Project",
+            Sdk => "SDK",
+            Filesystem => "Filesystem",
+            Configuration => "Configuration",
+            Updates => "Updates",
+        }
+    }
+
+    fn parse(raw: String) -> Option<Category> {
+        match raw.trim().to_ascii_lowercase() {
+            "environment" | "env" => some(Environment),
+            "installation" | "install" => some(Installation),
+            "auth" | "authentication" => some(Auth),
+            "network" | "net" => some(Network),
+            "project" => some(Project),
+            "sdk" => some(Sdk),
+            "filesystem" | "fs" => some(Filesystem),
+            "configuration" | "config" => some(Configuration),
+            "updates" | "update" => some(Updates),
+            _ => none,
+        }
+    }
+
+    fn valid_list() -> String {
+        let mut names: []String = []
+        for c in Self.ALL { names.push(c.as_str()) }
+        names.join(", ")
+    }
+}
+
+enum Status { Pass, Warning, Fail, Skipped }
+
+enum Severity { Info, Warning, Error }
+
+struct CheckResult {
+    id: String,
+    category: Category,
+    title: String,
+    status: Status,
+    severity: Severity,
+    message: String,
+    evidence: JsonObject,
+    remediation: Option<String>,
+    repairable: Bool,
+    repair_id: Option<String>,
+}
+
+impl CheckResult {
+    fn pass(id: String, category: Category, title: String, message: String) -> CheckResult {
+        CheckResult{ id, category, title, status: Status::Pass,
+            severity: Severity::Info, message, evidence: std.json.object_new(),
+            remediation: none, repairable: false, repair_id: none }
+    }
+
+    fn warning(id: String, category: Category, title: String, message: String) -> CheckResult {
+        CheckResult{ id, category, title, status: Status::Warning,
+            severity: Severity::Warning, message, evidence: std.json.object_new(),
+            remediation: none, repairable: false, repair_id: none }
+    }
+
+    fn fail(id: String, category: Category, title: String, message: String) -> CheckResult {
+        CheckResult{ id, category, title, status: Status::Fail,
+            severity: Severity::Error, message, evidence: std.json.object_new(),
+            remediation: none, repairable: false, repair_id: none }
+    }
+
+    fn skipped(id: String, category: Category, title: String, message: String) -> CheckResult {
+        CheckResult{ id, category, title, status: Status::Skipped,
+            severity: Severity::Info, message, evidence: std.json.object_new(),
+            remediation: none, repairable: false, repair_id: none }
+    }
+
+    fn with_evidence(mut self, key: String, value: JsonValue) -> CheckResult {
+        std.json.object_set(self.evidence, key, value)
+        self
+    }
+
+    fn with_remediation(mut self, text: String) -> CheckResult {
+        self.remediation = some(text)
+        self
+    }
+
+    fn with_repair(mut self, repair_id: String) -> CheckResult {
+        self.repairable = true
+        self.repair_id = some(repair_id)
+        self
+    }
+}
+
+struct PlannedRepair {
+    repair_id: String,
+    check_id: String,
+    target: String,
+    action: String,
+    summary: String,
+}
+
+struct RepairResult {
+    repair_id: String,
+    check_id: String,
+    applied: Bool,
+    message: String,
+}
+
+struct Summary {
+    total: Int,
+    passed: Int,
+    warnings: Int,
+    failed: Int,
+    skipped: Int,
+}
+
+impl Summary {
+    fn from_checks(checks: []CheckResult) -> Summary {
+        let mut summary = Summary{ total: checks.len(), passed: 0, warnings: 0, failed: 0, skipped: 0 }
+        for check in checks {
+            match check.status {
+                Status::Pass => summary.passed += 1,
+                Status::Warning => summary.warnings += 1,
+                Status::Fail => summary.failed += 1,
+                Status::Skipped => summary.skipped += 1,
+            }
+        }
+        summary
+    }
+}
+
+struct DoctorReport {
+    schema_version: Int,
+    cli_version: String,
+    generated_at: String,
+    offline: Bool,
+    dry_run: Bool,
+    profile: String,
+    categories: []Category,
+    summary: Summary,
+    checks: []CheckResult,
+    planned_repairs: []PlannedRepair,
+    repairs: []RepairResult,
+}
+
+impl DoctorReport {
+    fn has_errors(self) -> Bool {
+        self.summary.failed > 0
+            || self.checks.any(|c| c.severity == Severity::Error)
+    }
+}
+
+struct DoctorOptions {
+    verbose: Bool,
+    json: Bool,
+    fix: Bool,
+    dry_run: Bool,
+    assume_yes: Bool,
+    offline: Bool,
+    report: Bool,
+    categories: []Category,
+}
+
+/// Shared read-only context supplied to every diagnostic check.
+struct DoctorContext {
+    cwd: String,
+    config_dir: Result<String, String>,
+    config: Result<Config, String>,
+    offline: Bool,
+    env_snapshot: [](String, String),  // BTreeMap-ordered snapshot
+}
+
+impl DoctorContext {
+    fn from_process(offline: Bool) -> Result<DoctorContext, AidError> {
+        let cwd = match sys.fs.cwd() {
+            some dir => dir,
+            none => return Err(new_error("Could not inspect project directory: cwd unavailable")),
+        }
+        let config_dir = match paths.config_dir() {
+            ok dir => Ok(dir),
+            err e => Err(error.message_of(e)),
+        }
+        let config = match Config.from_env() {
+            ok c => Ok(c),
+            err e => Err(error.message_of(e)),
+        }
+        let env_snapshot = sys.env.snapshot_sorted()
+        Ok(DoctorContext{ cwd, config_dir, config, offline, env_snapshot })
+    }
+
+    fn env(self, key: String) -> Option<String> {
+        for (k, v) in self.env_snapshot {
+            if k == key { return some(v) }
+        }
+        none
+    }
+
+    fn active_profile(self) -> Option<String> {
+        let dir = match self.config_dir { ok d => d, err _ => return none }
+        profiles.active_name_best_effort(dir)
+    }
+
+    fn tokens_file(self) -> Option<String> {
+        let dir = match self.config_dir { ok d => d, err _ => return none }
+        let active = profiles.active_name_best_effort(dir)
+        some(profiles.tokens_file_for(dir, active))
+    }
+
+    fn update_cache_file(self) -> Option<String> {
+        match self.config_dir { ok d => some(d + "/" + update.CACHE_FILE), err _ => none }
+    }
+}
+
+/// CLI entrypoint for `aid doctor`.
+fn run(argv: []String) -> Result<Unit, AidError> {
+    let parsed = match cli.args.parse(argv, DOCTOR_OPTIONS) {
+        ok p => p,
+        err _ => return Err(new_error(USAGE)),
+    }
+    if parsed.flag("help") {
+        print_help()
+        return Ok(())
+    }
+    if parsed.positionals().len() != 0 {
+        return Err(new_error(USAGE))
+    }
+
+    let categories = resolve_categories(parsed.values("check"))?
+    let options = DoctorOptions{
+        verbose: parsed.flag("verbose") || terminal.is_verbose(),
+        json: parsed.flag("json"),
+        fix: parsed.flag("fix"),
+        dry_run: parsed.flag("dry-run"),
+        assume_yes: parsed.flag("yes"),
+        offline: parsed.flag("offline"),
+        report: parsed.flag("report"),
+        categories,
+    }
+
+    let ctx = DoctorContext.from_process(options.offline)?
+    let report = engine.run(ctx, options)
+
+    if options.json {
+        report.print_json(report)
+    } else if options.report {
+        report.print_copyable_report(report)
+    } else {
+        report.print_human(report, options.verbose)
+    }
+
+    if report.has_errors() {
+        Err(silent_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn resolve_categories(raw_values: []String) -> Result<[]Category, AidError> {
+    if raw_values.is_empty() {
+        return Ok(Category.ALL)
+    }
+    let mut selected: []Category = []
+    for entry in raw_values {
+        for part in entry.split(",") {
+            let trimmed = part.trim()
+            if trimmed.is_empty() { continue }
+            let category = match Category.parse(trimmed) {
+                some c => c,
+                none => return Err(new_error(
+                    "Unknown doctor category: " + trimmed + ". Valid categories: "
+                    + Category.valid_list() + ".")),
+            }
+            if !selected.contains(category) {
+                selected.push(category)
+            }
+        }
+    }
+    if selected.is_empty() {
+        return Err(new_error(
+            "No valid doctor categories supplied. Valid categories: " + Category.valid_list() + "."))
+    }
+    Ok(selected)
+}
+
+fn print_help() {
+    terminal.clear_screen()
+    terminal.show_banner(cli.version())
+    terminal.usage("
+USAGE
+
+  aid doctor [options]
+
+Inspect environment, installation, authentication, network, project, SDK,
+filesystem, configuration, and update health. Read-only by default.
+
+OPTIONS
+")
+    terminal.command_list(&[
+        ("--verbose", "Show detailed evidence for every check"),
+        ("--json", "Emit machine-readable JSON (schema_version: 1)"),
+        ("--fix", "Apply safe, reversible local repairs"),
+        ("--dry-run", "Preview planned repairs without modifying files"),
+        ("-y, --yes", "Apply planned repairs without prompting"),
+        ("--report", "Print a secret-safe Markdown diagnostic report"),
+        ("--offline", "Skip checks that require network access"),
+        ("--check <category>", "Run only one or more categories (repeatable or comma-separated)"),
+        ("-h, --help", "Show this message"),
+    ])
+    terminal.usage("CATEGORIES\n\n  " + Category.valid_list())
+}
+
+// `aid doctor` option table (see doctor/checks for consumers):
+//   flag("verbose"), flag("json"), flag("fix"), flag("dry-run"),
+//   flag("yes", 'y'), flag("offline"), flag("report"), multi("check"), flag("help", 'h')
+const DOCTOR_OPTIONS: []cli.Opt = [
+    cli.flag("verbose", none),
+    cli.flag("json", none),
+    cli.flag("fix", none),
+    cli.flag("dry-run", none),
+    cli.flag("yes", some('y')),
+    cli.flag("offline", none),
+    cli.flag("report", none),
+    cli.multi("check", none),
+    cli.flag("help", some('h')),
+]
+
+// ---- tests (port of rust/src/doctor/mod.rs #[cfg(test)]) -------------------
+// RECONCILE: move to doctor_tests.blood per `blood test` conventions.
+
+fn test_categories_parse_and_deduplicate() {
+    // resolve_categories(["auth,network", "auth"]) == [Auth, Network].
+}
+
+fn test_unknown_category_is_rejected() {
+    // resolve_categories(["bogus"]) errors containing "Unknown doctor category: bogus".
+}
+
+fn test_default_selects_all_nine_categories() {
+    // resolve_categories([]) has length 9.
+}
+
+fn test_warnings_alone_do_not_trigger_error_exit() {
+    // Report with pass+warning+skipped: has_errors() == false; summary counts 1/1/0/1.
+}

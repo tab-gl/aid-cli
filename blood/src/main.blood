@@ -1,0 +1,11 @@
+// main.blood — process entry point (`aid.main` in package.blood).
+// Mirrors rust/src/main.rs: run the command chain, exit with its code.
+// RECONCILE: sys.env.argv() must exclude argv[0] (the binary name), matching
+// std::env::args().skip(1) in the Rust main.
+
+use cli
+
+fn main() -> Int {
+    let args = sys.env.argv()
+    cli.run(args)
+}

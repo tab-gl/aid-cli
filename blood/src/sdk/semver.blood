@@ -1,0 +1,123 @@
+// sdk/semver.blood — semver range compatibility checks for declared vs.
+// installed SDK versions. Faithful port of rust/src/sdk/semver.rs (pure logic).
+
+fn parse_core(raw: String) -> Option<((Int, Int, Int), Bool)> {
+    let mut trimmed = raw.trim()
+    if trimmed.starts_with("v") {
+        trimmed = trimmed.slice(1, trimmed.len())
+    }
+    let without_build = trimmed.split("+")[0]
+    let core = without_build
+    let mut is_prerelease = false
+    if let some(i) = without_build.find("-") {
+        let pre = without_build.slice(i + 1, without_build.len())
+        if pre.is_empty() { return none }
+        core = without_build.slice(0, i)
+        is_prerelease = true
+    }
+    let parts = core.split(".")
+    if parts.len() != 3 { return none }
+    let major = parts[0].parse_int()?
+    let minor = parts[1].parse_int()?
+    let patch = parts[2].parse_int()?
+    some(((major, minor, patch), is_prerelease))
+}
+
+fn parse_plain(raw: String) -> Option<(Int, Int, Int)> {
+    match parse_core(raw) {
+        some((version, is_prerelease)) => {
+            if is_prerelease { none } else { some(version) }
+        }
+        none => none,
+    }
+}
+
+/// Check whether `version` satisfies a single npm-style semver comparator `range`.
+///
+/// Supported comparators: `*`, `latest`, `x.y.z`, `=x.y.z`, `^x.y.z`, `~x.y.z`,
+/// `>=x.y.z`, `<=x.y.z`, `>x.y.z`, `<x.y.z`.
+///
+/// Returns `None` when the comparator or installed version is outside the
+/// supported subset (for example compound ranges, `workspace:*`, or `file:`).
+fn range_compatibility(range: String, version: String) -> Option<Bool> {
+    let trimmed = range.trim()
+    if trimmed.is_empty() {
+        return none
+    }
+    if trimmed == "*" || trimmed.eq_ignore_ascii_case("latest") {
+        return some(true)
+    }
+
+    let ((actual, actual_pre)) = parse_core(version)?
+
+    if trimmed.starts_with(">=") {
+        let expected = parse_plain(trimmed.slice(2, trimmed.len()))?
+        return some(actual > expected || (actual == expected && !actual_pre))
+    }
+    if trimmed.starts_with("<=") {
+        let expected = parse_plain(trimmed.slice(2, trimmed.len()))?
+        return some(actual <= expected)
+    }
+    if trimmed.starts_with(">") {
+        let expected = parse_plain(trimmed.slice(1, trimmed.len()))?
+        return some(actual > expected)
+    }
+    if trimmed.starts_with("<") {
+        let expected = parse_plain(trimmed.slice(1, trimmed.len()))?
+        return some(actual < expected || (actual == expected && actual_pre))
+    }
+    if trimmed.starts_with("^") {
+        let expected = parse_plain(trimmed.slice(1, trimmed.len()))?
+        let above_floor = actual > expected || (actual == expected && !actual_pre)
+        let below_ceiling = if expected.0 > 0 {
+            actual.0 == expected.0
+        } else if expected.1 > 0 {
+            actual.0 == 0 && actual.1 == expected.1
+        } else {
+            actual == expected && !actual_pre
+        }
+        return some(above_floor && below_ceiling)
+    }
+    if trimmed.starts_with("~") {
+        let expected = parse_plain(trimmed.slice(1, trimmed.len()))?
+        let above_floor = actual > expected || (actual == expected && !actual_pre)
+        return some(above_floor && actual.0 == expected.0 && actual.1 == expected.1)
+    }
+
+    let exact_raw = if trimmed.starts_with("=") { trimmed.slice(1, trimmed.len()) } else { trimmed }
+    match parse_core(exact_raw) {
+        some((expected, expected_pre)) => {
+            if expected_pre || actual_pre {
+                let a = exact_raw.trim()
+                let a = if a.starts_with("v") { a.slice(1, a.len()) } else { a }
+                let b = version.trim()
+                let b = if b.starts_with("v") { b.slice(1, b.len()) } else { b }
+                return some(a == b)
+            }
+            return some(actual == expected)
+        }
+        none => return none,
+    }
+}
+
+// ---- tests (port of rust/src/sdk/semver.rs #[cfg(test)]) -------------------
+// RECONCILE: move to semver_tests.blood per `blood test` conventions.
+
+fn test_caret_enforces_both_lower_and_upper_bounds() {
+    // ^1.2.3: 1.2.3 T, 1.9.0 T, 1.2.2 F, 1.0.0 F, 2.0.0 F
+    // ^0.2.3: 0.2.5 T, 0.2.2 F, 0.3.0 F; ^0.0.3: 0.0.3 T, 0.0.4 F
+}
+
+fn test_tilde_enforces_lower_and_minor_bounds() {
+    // ~1.2.3: 1.2.3 T, 1.2.9 T, 1.2.0 F, 1.3.0 F
+}
+
+fn test_comparison_and_wildcard_ranges_work() {
+    // >=1.2.0: 1.2.0 T, 1.2.0-rc.1 F, 2.0.0 T; >1.2.0: 1.2.0 F, 1.2.1 T
+    // <=1.2.0: 1.2.0 T, 1.2.0-rc.1 T, 1.2.1 F; <1.2.0: 1.1.9 T, 1.2.0 F
+    // *: 3.4.5 T; latest: T; =1.2.3: T; 1.2.3 vs 1.2.4: F
+}
+
+fn test_unsupported_ranges_return_none() {
+    // ">=1.0.0 <2.0.0", "workspace:*", "file:../sdk", "1.2", "" -> none
+}

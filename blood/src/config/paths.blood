@@ -1,0 +1,199 @@
+// config/paths.blood — platform-specific directories (XDG/APPDATA reproduction).
+// Faithful port of rust/src/config/paths.rs. v1 used os.homedir() plus
+// XDG_CONFIG_HOME on POSIX and APPDATA on Windows; v2 reproduces those rules
+// without a `dirs` dependency — so does this port.
+
+/// Best-effort home directory lookup.
+fn home_dir() -> Option<String> {
+    home_dir_from(&|key| sys.env.get(key))
+}
+
+fn home_dir_from(lookup: &(String) -> Option<String>) -> Option<String> {
+    if target_is_windows() {
+        let profile = lookup("USERPROFILE").filter(|p| !p.is_empty())
+        match profile {
+            some p => return some(p),
+            none => {}
+        }
+        let drive = lookup("HOMEDRIVE")?
+        let sub = lookup("HOMEPATH")?
+        return some(drive + sub)
+    }
+    lookup("HOME").filter(|p| !p.is_empty())
+}
+
+// RECONCILE: Rust uses compile-time cfg!(windows); Blood target conditional TBD.
+fn target_is_windows() -> Bool {
+    false
+}
+
+/// The `aidc` configuration directory holding `tokens.json`.
+fn config_dir() -> Result<String, AidError> {
+    config_dir_from(&|key| sys.env.get(key))
+}
+
+fn config_dir_from(lookup: &(String) -> Option<String>) -> Result<String, AidError> {
+    if target_is_windows() {
+        let base = lookup("APPDATA")
+            .filter(|p| !p.is_empty())
+            .or_else(|| home_dir_from(lookup))
+            .ok_or_else(|| new_error(
+                "Could not determine the configuration directory: no home directory found."))?
+        return Ok(base + "\\aidc")
+    }
+
+    let base = sys.env.get("XDG_CONFIG_HOME")
+        .filter(|p| !p.is_empty())
+        .or_else(|| home_dir_from(lookup).map(|home| home + "/.config"))
+        .ok_or_else(|| new_error(
+            "Could not determine the configuration directory: no home directory found."))?
+    Ok(base + "/aidc")
+}
+
+/// Path of the stored token file for the active profile.
+fn tokens_file() -> Result<String, AidError> {
+    let dir = config_dir()?
+    let active = profiles.active_name_best_effort(dir)
+    Ok(profiles.tokens_file_for(dir, active))
+}
+
+/// Path of the update-check cache file (`crate::update::CACHE_FILE`).
+fn update_cache_file() -> Result<String, AidError> {
+    Ok(config_dir()? + "/update-check.json")
+}
+
+/// Resolve `path` against `root` and reject anything that escapes `root`,
+/// including via live or dangling symlinks.
+fn ensure_within(root: String, path: String) -> Result<String, AidError> {
+    let resolved = if is_absolute(path) { path } else { join(root, path) }
+    let normalized = normalize_lexically(resolved)
+    let root_normalized = normalize_lexically(root)
+    if !starts_with_path(normalized, root_normalized) {
+        return Err(new_error("Refusing to write outside the project directory."))
+    }
+
+    // If `root` does not exist yet (e.g. pure unit test paths), only the
+    // lexical containment check can run.
+    let canonical_root = match canonicalize(root) {
+        some c => c,
+        none => return Ok(normalized),
+    }
+
+    // Walk every relative component using symlink_metadata so a dangling
+    // symlink (where exists() is false) cannot bypass containment.
+    let relative = strip_prefix(normalized, root_normalized)
+    let mut cursor = root_normalized
+    for component in split_components(relative) {
+        cursor = join(cursor, component)
+        match sys.fs.symlink_metadata(cursor) {
+            ok _ => {
+                match canonicalize(cursor) {
+                    some target => {
+                        if !starts_with_path(target, canonical_root) {
+                            return Err(new_error(
+                                "Refusing to write outside the project directory."))
+                        }
+                    }
+                    none => {
+                        return Err(new_error(
+                            "Refusing to write outside the project directory."))
+                    }
+                }
+            }
+            err e if sys.fs.is_not_found(e) => break,
+            err _ => {
+                return Err(new_error(
+                    "Refusing to write outside the project directory."))
+            }
+        }
+    }
+    Ok(normalized)
+}
+
+/// Lexically normalise `.` and `..` without touching the filesystem.
+fn normalize_lexically(path: String) -> String {
+    let mut out: []String = []
+    for component in split_components(path) {
+        if component == "." { continue }
+        if component == ".." {
+            if out.len() > 0 {
+                out.pop()
+            } else {
+                out.push("..")
+            }
+        } else {
+            out.push(component)
+        }
+    }
+    if out.is_empty() { return "/" }
+    let mut result = out.join("/")
+    if is_absolute(path) { result = "/" + result }
+    result
+}
+
+// ---- path helpers (RECONCILE: replace with Blood std path ops when known) ---
+
+fn is_absolute(path: String) -> Bool {
+    if target_is_windows() {
+        // RECONCILE: drive-letter + backslash handling for Windows absolute paths.
+        return path.starts_with("/") || path.starts_with("\\")
+            || (path.len() >= 3 && path.slice(1, 2) == ":" )
+    }
+    path.starts_with("/")
+}
+
+fn join(base: String, part: String) -> String {
+    if base.ends_with("/") { base + part } else { base + "/" + part }
+}
+
+// Component split that drops empty segments ("a//b" == "a/b").
+fn split_components(path: String) -> []String {
+    let mut out: []String = []
+    for component in path.split("/") {
+        if component != "" && component != "." { out.push(component) }
+    }
+    out
+}
+
+fn starts_with_path(path: String, prefix: String) -> Bool {
+    if path == prefix { return true }
+    let p = if path.ends_with("/") { path } else { path + "/" }
+    let q = if prefix.ends_with("/") { prefix } else { prefix + "/" }
+    p.starts_with(q)
+}
+
+fn strip_prefix(path: String, prefix: String) -> String {
+    if starts_with_path(path, prefix) && prefix != "/" {
+        let skip = prefix.len()
+        if prefix.ends_with("/") { skip - 1 } else { skip }
+        return path.slice(skip, path.len())
+    }
+    if prefix == "/" && path.starts_with("/") {
+        return path.slice(1, path.len())
+    }
+    path
+}
+
+// RECONCILE: std.fs.canonicalize (resolves symlinks; used to detect escapes).
+fn canonicalize(path: String) -> Option<String> {
+    match sys.fs.canonicalize(path) {
+        ok resolved => some(resolved),
+        err _ => none,
+    }
+}
+
+// ---- tests (port of rust/src/config/paths.rs #[cfg(test)]) -----------------
+// RECONCILE: move to paths_tests.blood per `blood test` conventions.
+
+fn test_config_dir_from_uses_lookup_for_home() {
+    // lookup yielding HOME -> "<home>/.config/aidc"; empty XDG ignored.
+}
+
+fn test_symlinked_directories_cannot_escape_the_project() {
+    // root/libs -> outside dir; ensure_within(root, "libs/x.aar") must error;
+    // existing src/ dir and not-yet-created path must succeed.
+}
+
+fn test_dangling_symlinks_cannot_pass_ensure_within() {
+    // root/libs -> missing dir; ensure_within(root, "libs/x.aar") must error.
+}

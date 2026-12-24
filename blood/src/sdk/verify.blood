@@ -1,0 +1,28 @@
+// sdk/verify.blood — artifact integrity verification.
+// Faithful port of rust/src/sdk/verify.rs (OFFLINE-SAFE: integrity check only,
+// no secrecy — see PHASE0 decision rule. The Rust binary uses the audited
+// sha2 crate; Blood std sha256 is unaudited, which is acceptable here because
+// the digest gates a diagnostic/install result, not a secret.)
+
+/// Pinned SHA-256 of the Android SDK release artifact (`library-release.aar`).
+/// Kept identical to v1 so the same trusted artifact is installed by both CLIs.
+const ANDROID_SDK_SHA256: String =
+    "8fde79fd7690f6b09c1198fec08ff160f5ecaf54301f14b88c4f43de90ebdba2"
+
+fn sha256_bytes(bytes: []Byte) -> String {
+    util.hex(std.crypto.sha256(bytes))
+}
+
+/// Stream a file through SHA-256 so large artifacts stay memory-light.
+/// RECONCILE: read the file in 64 KiB chunks via std.fs open/read.
+fn sha256_file(path: String) -> Result<String, AidError> {
+    match sys.fs.read_file_bytes(path) {
+        ok bytes => Ok(sha256_bytes(bytes)),
+        err e => Err(to_io_error(e)),
+    }
+}
+
+/// True when the file's digest matches the pinned Android SDK digest.
+fn verify_android_artifact(path: String) -> Result<Bool, AidError> {
+    Ok(sha256_file(path)? == ANDROID_SDK_SHA256)
+}

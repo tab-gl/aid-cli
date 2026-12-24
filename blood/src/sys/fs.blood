@@ -1,0 +1,217 @@
+// sys/fs.blood — LOCALIZED std file-system wrappers.
+//
+// RECONCILE: adjust to Blood's real fs API (likely `std.fs` / `std.sys.Fs`).
+// The CLI uses only the operations below. Errors are reported as strings so the
+// caller can map them onto `AidError`.
+//
+// Assumed surface:
+//   std.fs.read_file(path) -> Result<Bytes, Err>
+//   std.fs.write_file(path, bytes) -> Result<Unit, Err>
+//   std.fs.remove_file(path) -> Result<Unit, Err>
+//   std.fs.mkdir(path, recursive) -> Result<Unit, Err>
+//   std.fs.exists(path) -> Bool
+//   std.fs.metadata(path) -> Result<Meta, Err>  (Meta has .is_file, .is_dir, .len, .mode, .mtime_ms)
+//   std.fs.list_dir(path) -> Result<[]String, Err>
+//   std.fs.cwd() -> String
+//   std.fs.rename(from, to) -> Result<Unit, Err>
+
+fn read_file(path: String) -> Result<String, String> {
+    match std.fs.read_file(path) {
+        ok bytes => Ok(bytes.to_string()),
+        err e => Err(e.to_string()),
+    }
+}
+
+fn write_file(path: String, contents: String) -> Result<Unit, String> {
+    match std.fs.write_file(path, contents.as_bytes()) {
+        ok _ => Ok(()),
+        err e => Err(e.to_string()),
+    }
+}
+
+fn remove_file(path: String) -> Result<Unit, String> {
+    match std.fs.remove_file(path) {
+        ok _ => Ok(()),
+        err e => Err(e.to_string()),
+    }
+}
+
+fn mkdir(path: String, recursive: Bool) -> Result<Unit, String> {
+    match std.fs.mkdir(path, recursive) {
+        ok _ => Ok(()),
+        err e => Err(e.to_string()),
+    }
+}
+
+fn exists(path: String) -> Bool {
+    std.fs.exists(path)
+}
+
+struct FileMeta {
+    is_file: Bool,
+    is_dir: Bool,
+    len: Int,
+    mode: Int,
+    mtime_ms: Int,
+}
+
+fn metadata(path: String) -> Result<FileMeta, String> {
+    match std.fs.metadata(path) {
+        ok m => Ok(FileMeta{
+            is_file: m.is_file,
+            is_dir: m.is_dir,
+            len: m.len,
+            mode: m.mode,
+            mtime_ms: m.mtime_ms,
+        }),
+        err e => Err(e.to_string()),
+    }
+}
+
+fn list_dir(path: String) -> Result<[]String, String> {
+    match std.fs.list_dir(path) {
+        ok items => Ok(items),
+        err e => Err(e.to_string()),
+    }
+}
+
+// RECONCILE: read_dir with per-entry file type (Rust DirEntry::file_type) —
+// walk_sources needs dir/file discrimination without extra stat calls.
+struct DirEntry {
+    name: String,
+    kind: EntryKind,
+}
+
+enum EntryKind { File, Dir, Symlink, Other }
+
+fn list_dir_entries(path: String) -> Result<[]DirEntry, String> {
+    match std.fs.list_dir_entries(path) {
+        ok items => Ok(items),
+        err e => Err(e.to_string()),
+    }
+}
+
+fn cwd() -> String {
+    std.fs.cwd()
+}
+
+fn rename(from: String, to: String) -> Result<Unit, String> {
+    match std.fs.rename(from, to) {
+        ok _ => Ok(()),
+        err e => Err(e.to_string()),
+    }
+}
+
+// ---- additional operations required by config/storage.blood ----------------
+
+// RECONCILE: lstat semantics — do not follow the final component.
+struct SymlinkMeta {
+    is_symlink: Bool,
+    is_file: Bool,
+    is_dir: Bool,
+}
+
+fn symlink_metadata(path: String) -> Result<SymlinkMeta, String> {
+    match std.fs.symlink_metadata(path) {
+        ok m => Ok(SymlinkMeta{
+            is_symlink: m.is_symlink,
+            is_file: m.is_file,
+            is_dir: m.is_dir,
+        }),
+        err e => Err(e.to_string()),
+    }
+}
+
+// RECONCILE: create-with-O_EXCL under a restrictive mode (the atomic-write
+// temp file). Fails when the path already exists.
+fn write_file_new_mode(path: String, contents: String, mode: Int) -> Result<Unit, String> {
+    match std.fs.write_file_new_mode(path, contents.as_bytes(), mode) {
+        ok _ => Ok(()),
+        err e => Err(e.to_string()),
+    }
+}
+
+// RECONCILE: chmod. No-op mapping on Windows (Blood target: POSIX first).
+fn set_mode(path: String, mode: Int) -> Result<Unit, String> {
+    match std.fs.set_mode(path, mode) {
+        ok _ => Ok(()),
+        err e => Err(e.to_string()),
+    }
+}
+
+// RECONCILE: fsync a file descriptor (durability of written secrets).
+fn sync_file(path: String) -> Result<Unit, String> {
+    match std.fs.sync_file(path) {
+        ok _ => Ok(()),
+        err e => Err(e.to_string()),
+    }
+}
+
+// RECONCILE: open a directory handle and fsync it (durable rename).
+fn sync_dir(path: String) -> Result<Unit, String> {
+    match std.fs.sync_dir(path) {
+        ok _ => Ok(()),
+        err e => Err(e.to_string()),
+    }
+}
+
+// Error classification helpers over the stringified std errors.
+fn is_not_found(e: String) -> Bool {
+    // RECONCILE: match Blood's real error kind, not the message text.
+    e.contains("NotFound") || e.contains("no such file")
+}
+
+fn is_already_exists(e: String) -> Bool {
+    // RECONCILE: match Blood's real error kind, not the message text.
+    e.contains("AlreadyExists") || e.contains("file exists")
+}
+
+fn is_loop(e: String) -> Bool {
+    // RECONCILE: ELOOP from O_NOFOLLOW open.
+    e.contains("Loop") || e.contains("too many levels of symbolic links")
+}
+
+// Process identity for temp-file naming (matches Rust std::process::id()).
+fn process_id() -> Int {
+    // RECONCILE: std.sys pid.
+    std.sys.process_id()
+}
+
+// RECONCILE: resolve symlinks and normalise the path (Path::canonicalize).
+// Used by ensure_within to detect escapes through symlinks.
+fn canonicalize(path: String) -> Result<String, String> {
+    match std.fs.canonicalize(path) {
+        ok resolved => Ok(resolved),
+        err e => Err(e.to_string()),
+    }
+}
+
+// RECONCILE: recursive mkdir whose new directories are created with the given
+// mode (Rust DirBuilder::mode). Existing directories do not error.
+fn mkdir_private(path: String, mode: Int) -> Result<Unit, String> {
+    match std.fs.mkdir_private_mode(path, mode) {
+        ok _ => Ok(()),
+        err e => Err(e.to_string()),
+    }
+}
+
+// RECONCILE: path of the running executable (std::env::current_exe).
+fn current_exe() -> Option<String> {
+    match std.sys.current_exe() {
+        ok path => some(path),
+        err _ => none,
+    }
+}
+
+// RECONCILE: system temporary directory (std::env::temp_dir).
+fn temp_dir() -> String {
+    std.sys.temp_dir()
+}
+
+// RECONCILE: raw byte read (sha256_file needs bytes, not decoded text).
+fn read_file_bytes(path: String) -> Result<[]Byte, String> {
+    match std.fs.read_file_bytes(path) {
+        ok bytes => Ok(bytes),
+        err e => Err(e.to_string()),
+    }
+}

@@ -1,0 +1,246 @@
+// auth/token_inspect.blood — STRICTLY READ-ONLY subset of rust/src/auth/token.rs.
+//
+// SCOPE (PHASE0 decision rule): only what `aid doctor` needs — inspecting the
+// stored session file WITHOUT creating directories, changing permissions,
+// refreshing tokens, or contacting the network. The full token lifecycle
+// (refresh, save, OAuth) depends on TLS and stays in the Rust binary.
+// The tokens.json field contract is documented in docs/CONTRACTS.md and is
+// identical for both binaries.
+
+const INVALID_SESSION: String = "Stored Ace ID session is invalid or unsafe. Run `aid login` again."
+
+struct Tokens {
+    access_token: String,
+    refresh_token: Option<String>,
+    id_token: Option<String>,
+    token_type: Option<String>,
+    scope: Option<String>,
+    expires_at: Option<Int>,
+    /// Issuer this session was created for. v1 sessions carry none (accepted);
+    /// v2 sessions are pinned to the issuer they were created for.
+    issuer: Option<String>,
+}
+
+impl Tokens {
+    /// True when this session may be used against `issuer`.
+    fn belongs_to(self, issuer: String) -> Bool {
+        match self.issuer {
+            none => true,
+            some stored => stored.trim_end_matches("/") == issuer.trim_end_matches("/"),
+        }
+    }
+
+    /// Validate and normalise, mirroring v1's `validateTokens`.
+    fn validated(mut self) -> Result<Tokens, AidError> {
+        let trimmed = self.access_token.trim()
+        if trimmed.is_empty() {
+            return Err(new_error("INVALID_TOKEN_DATA"))
+        }
+        self.access_token = trimmed
+        if let some(expires_at) = self.expires_at {
+            if expires_at <= 0 {
+                return Err(new_error("INVALID_TOKEN_DATA"))
+            }
+        }
+        Ok(self)
+    }
+
+    /// Parse a token document, validating types the same way v1 does.
+    fn from_json(value: JsonValue) -> Result<Tokens, AidError> {
+        if !std.json.is_object(value) {
+            return Err(new_error("INVALID_TOKEN_DATA"))
+        }
+        let object = std.json.as_object(value)
+        for key in ["access_token", "refresh_token", "id_token", "token_type", "scope"] {
+            if let some(field) = std.json.object_get(object, key) {
+                if !std.json.is_string(field) {
+                    return Err(new_error("INVALID_TOKEN_DATA"))
+                }
+            }
+        }
+        let mut tokens = Tokens{
+            access_token: json_obj_str_or_empty(object, "access_token"),
+            refresh_token: json_obj_opt(object, "refresh_token"),
+            id_token: json_obj_opt(object, "id_token"),
+            token_type: json_obj_opt(object, "token_type"),
+            scope: json_obj_opt(object, "scope"),
+            expires_at: none,
+            issuer: json_obj_opt(object, "issuer"),
+        }
+        if let some(expires_at) = std.json.object_get(object, "expires_at") {
+            if std.json.is_int(expires_at) {
+                let v = std.json.as_int(expires_at)
+                if v <= 0 {
+                    return Err(with_kind(ErrorKind::InvalidTokenData, "INVALID_TOKEN_DATA"))
+                }
+                tokens.expires_at = some(v)
+            } else if std.json.is_number(expires_at) {
+                // Accept integral floats (e.g. 1.7e12) but reject fractions.
+                let v = std.json.as_float(expires_at)
+                if !(v > 0.0 && v == v.trunc()) {
+                    return Err(with_kind(ErrorKind::InvalidTokenData, "INVALID_TOKEN_DATA"))
+                }
+                // RECONCILE: Rust also rejects >= i64::MAX.
+                tokens.expires_at = some(v.to_int())
+            } else {
+                return Err(with_kind(ErrorKind::InvalidTokenData, "INVALID_TOKEN_DATA"))
+            }
+        }
+        tokens.validated()
+    }
+}
+
+fn json_obj_str_or_empty(object: JsonObject, key: String) -> String {
+    match std.json.object_get(object, key) {
+        some item if std.json.is_string(item) => std.json.as_string(item),
+        _ => "",
+    }
+}
+
+fn json_obj_opt(object: JsonObject, key: String) -> Option<String> {
+    match std.json.object_get(object, key) {
+        some item if std.json.is_string(item) => some(std.json.as_string(item)),
+        _ => none,
+    }
+}
+
+/// Return the lock file path paired with a token file path.
+fn lock_path_for(file: String) -> String {
+    file + ".lock"
+}
+
+/// Strictly read-only outcome of inspecting a token file on disk.
+enum TokenInspection {
+    Missing,
+    InvalidFileType,
+    Unreadable(String),
+    InvalidJson,
+    InvalidData,
+    Valid(Tokens),
+}
+
+/// Inspect a token file without creating directories, modifying permissions, or
+/// refreshing tokens.
+fn inspect_from(file: String) -> TokenInspection {
+    let raw = match storage.read_to_string_checked(file) {
+        ok some(text) => text,
+        ok none => return TokenInspection::Missing,
+        err e if error.message_of(e) == "INVALID_FILE_TYPE" => {
+            return TokenInspection::InvalidFileType
+        }
+        err e => return TokenInspection::Unreadable(error.message_of(e)),
+    }
+    let value = match std.json.parse(raw) {
+        ok v => v,
+        err _ => return TokenInspection::InvalidJson,
+    }
+    match Tokens.from_json(value) {
+        ok tokens => TokenInspection::Valid(tokens),
+        err _ => TokenInspection::InvalidData,
+    }
+}
+
+/// Best-effort read-only check of whether an existing lock file is currently
+/// held by another process. Never creates the lock file or follows symlinks.
+/// Some(true) = probe acquired the lock (NOT held); Some(false) = held; none = probe failed.
+fn is_lock_held(lock: String) -> Option<Bool> {
+    match sys.fs.symlink_metadata(lock) {
+        ok meta if !meta.is_symlink && meta.is_file => {}
+        _ => return none,
+    }
+    sys.io.probe_lock_exclusive(lock)
+}
+
+/// True when the token is missing, or expires within the refresh leeway.
+fn is_expiring_soon(tokens: Tokens, leeway_ms: Int) -> Bool {
+    match tokens.expires_at {
+        none => true,
+        some expires_at => util.now_ms() + leeway_ms >= expires_at,
+    }
+}
+
+// ---- write-path subset for `aid logout` (LOCAL ONLY, no TLS) ---------------
+
+fn tokens_path() -> Result<String, AidError> {
+    paths.tokens_file()
+}
+
+/// Delete the stored session under the session lock (port of token::clear).
+fn clear() -> Result<Unit, AidError> {
+    with_token_lock(&clear_unlocked)
+}
+
+fn clear_unlocked() -> Result<Unit, AidError> {
+    let file = tokens_path()?
+    match sys.fs.remove_file(file) {
+        ok _ => Ok(()),
+        err e if sys.fs.is_not_found(e) => Ok(()),
+        err e => Err(to_io_error(e)),
+    }
+}
+
+const LOCK_WAIT_MS: Int = 30_000
+const LOCK_POLL_MS: Int = 50
+
+/// Run `callback` while holding the exclusive session lock (port of
+/// with_token_lock/acquire_lock). Lock file is created with mode 0600 and
+/// O_NOFOLLOW; held locks time out after 30s with ErrorKind::LockTimeout.
+fn with_token_lock(callback: &(() -> Result<Unit, AidError>)) -> Result<Unit, AidError> {
+    let file = tokens_path()?
+    let dir = storage.parent_of(file)
+    if dir.is_empty() {
+        return Err(new_error("Token path has no parent directory."))
+    }
+    storage.ensure_private_dir(dir)?
+    storage.harden_dir(dir)?
+    let guard = acquire_lock(lock_path_for(file))?
+    let result = callback()
+    guard.release()
+    result
+}
+
+struct LockGuard {
+    path: String,
+}
+
+impl LockGuard {
+    // RECONCILE: dropping the Rust LockGuard closes the fd, releasing flock.
+    fn release(self) {
+        sys.io.unlock_and_close(self.path)
+    }
+}
+
+fn acquire_lock(lock: String) -> Result<LockGuard, AidError> {
+    let started = util.now_ms()
+    loop {
+        let handle = open_lock_file(lock)?
+        match sys.io.try_lock_exclusive(handle) {
+            ok true => {
+                return Ok(LockGuard{ path: lock })
+            }
+            ok false => {
+                if util.now_ms() - started >= LOCK_WAIT_MS {
+                    return Err(with_kind(ErrorKind.LockTimeout,
+                        "Timed out waiting for the Ace ID session lock held by another aid process."))
+                }
+                sys.io.sleep_ms(LOCK_POLL_MS)
+            }
+            err e => return Err(to_io_error(e)),
+        }
+    }
+}
+
+fn open_lock_file(lock: String) -> Result<String, AidError> {
+    match sys.fs.symlink_metadata(lock) {
+        ok meta if meta.is_symlink || !meta.is_file => {
+            return Err(new_error("session lock path is a symlink or not a regular file"))
+        }
+        _ => {}
+    }
+    // RECONCILE: open read+write with O_CREAT, mode 0600, O_NOFOLLOW; then
+    // verify the opened descriptor is a regular file.
+    match sys.fs.open_lock_file(lock, storage.PRIVATE_FILE_MODE) {
+        ok _ => Ok(lock),
+        err e => Err(to_io_error(e)),
+    }
+}

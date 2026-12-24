@@ -1,0 +1,29 @@
+// sys/tty.blood — LOCALIZED terminal-size + raw-mode wrappers.
+//
+// RECONCILE: Blood's `pkg/terminal` or `std.sys` provides terminal width; the
+// hand-written layer must NOT pull in a TUI dependency. The fallback is 80 cols
+// (matches v1/v2). Raw mode for arrow-key selection is entered via OS calls;
+// on platforms where it is unavailable the prompts layer falls back to numbered
+// selection automatically.
+
+fn terminal_width() -> Int {
+    // Prefer pkg/terminal width if available; else ioctl; else 80.
+    let w = pkg.terminal.width().unwrap_or(0)
+    if w > 0 {
+        if w < 8 { 8 } else { w }
+    } else {
+        80
+    }
+}
+
+// Enter raw mode for interactive selection. Returns a guard token that, when
+// dropped, restores the terminal. On unsupported platforms returns none and the
+// caller uses the numbered fallback.
+fn enter_raw_mode() -> Option<RawModeGuard> {
+    pkg.terminal.enter_raw_mode()
+}
+
+struct RawModeGuard {
+    // Opaque handle; Drop restores the original mode.
+    handle: Any,
+}

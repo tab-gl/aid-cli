@@ -1,0 +1,40 @@
+// Blood package manifest for the `aid` CLI (offline command surface).
+//
+// Pinned to the only released version. Blood has no backward-compat before 1.0,
+// so this version is frozen for the duration of the rewrite.
+//
+// NOTE: exact manifest syntax may differ in 0.0.19; reconcile against
+// `blood new`'s output. The intent below is: package name `aid`, entry point
+// `aid.main`, first-party deps pinned to the compiler's own version.
+
+package aid
+
+entry aid.main
+
+// First-party packages resolved at the compiler's version (`.Blood`).
+// Only what the offline surface needs:
+//   json   — serde_json-equivalent for --json output
+//   cli    — arg/parse helpers (optional; we use a hand-rolled strict parser)
+//   fs     — file system (provided through sys/fs.blood wrappers)
+//   sys    — host services (Fs, Clock, Env)
+dependency json
+dependency cli
+dependency fs
+dependency sys
+
+// Module map (first-party sources; `aid.*` namespace mirrors rust/src):
+//   aid.util                       <- rust/src/util.rs
+//   aid.error                      <- rust/src/error.rs
+//   aid.sys.{io,fs,env,tty}        — LOCALIZED std-FFI wrappers (RECONCILE)
+//   aid.terminal.{output,prompts,spinner} <- rust/src/terminal/*
+//   aid.config.{paths,storage,profiles,project,projects,mod} <- rust/src/config/*
+//   aid.project.detect             <- rust/src/project/detect.rs
+//   aid.sdk.{semver,verify}        <- rust/src/sdk/{semver,verify}.rs (offline subset)
+//   aid.auth.token_inspect         <- rust/src/auth/token.rs READ-ONLY subset
+//   aid.doctor.{mod,engine,repair,report} <- rust/src/doctor/*
+//   aid.doctor.checks.{mod,system,project_sdk,auth_net} <- rust/src/doctor/checks/*
+//   aid.update                     <- rust/src/update.rs OFFLINE subset (no fetch)
+//   aid.cli.{mod,args}             <- rust/src/cli/{mod,args}.rs
+//   aid.cli.commands.{mod,logout,cache} <- rust/src/cli/commands/* (offline subset)
+// Pending: commands config/project/sdk/discover/migrate/completions
+// (each with its Rust tests as oracle). auth/api stay in Rust (PHASE0 decision).

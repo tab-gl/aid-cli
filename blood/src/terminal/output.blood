@@ -1,0 +1,615 @@
+// terminal/output.blood — palette, text wrapping and layout blocks.
+// Faithful port of rust/src/terminal/output.rs (the spec). Hand-written: plain
+// stdout/stderr + ANSI escapes. No TUI dependency.
+
+const RESET: String = "\x1b[0m"
+
+// Global UI / accessibility flags (bitfield).
+const FLAG_QUIET: Int = 1 << 0
+const FLAG_VERBOSE: Int = 1 << 1
+const FLAG_NO_INTERACTIVE: Int = 1 << 2
+const FLAG_ASCII: Int = 1 << 3
+const FLAG_SCREEN_READER: Int = 1 << 4
+const FLAG_JSON: Int = 1 << 5
+
+// RECONCILE: Blood's global mutable state mechanism. Replace with the real
+// shared-cell type if `mut` globals are not permitted; the CLI is single-threaded.
+mut UI_FLAGS: Int = 0
+
+struct UiOptions {
+    quiet: Bool,
+    verbose: Bool,
+    no_interactive: Bool,
+    ascii: Bool,
+    screen_reader: Bool,
+    json: Bool,
+}
+
+fn env_flag_truthy(key: String) -> Bool {
+    match sys.env.get(key) {
+        some v => {
+            let t = v.trim().to_ascii_lowercase()
+            !(t.is_empty() || t == "0" || t == "false" || t == "no")
+        }
+        none => false,
+    }
+}
+
+// Apply runtime CLI/accessibility switches (merging environment variables).
+fn configure_ui(opts: UiOptions) -> Unit {
+    let mut bits = 0
+    if opts.quiet || env_flag_truthy("AIDC_QUIET") { bits |= FLAG_QUIET }
+    if opts.verbose || env_flag_truthy("AIDC_VERBOSE") { bits |= FLAG_VERBOSE }
+    if opts.no_interactive || env_flag_truthy("AIDC_NO_INTERACTIVE") { bits |= FLAG_NO_INTERACTIVE }
+    let sr = opts.screen_reader || env_flag_truthy("AIDC_SCREEN_READER")
+    if sr { bits |= FLAG_SCREEN_READER | FLAG_ASCII }
+    if opts.ascii || env_flag_truthy("AIDC_ASCII") { bits |= FLAG_ASCII }
+    if opts.json { bits |= FLAG_JSON }
+    UI_FLAGS = bits
+}
+
+fn is_quiet() -> Bool { (UI_FLAGS & FLAG_QUIET) != 0 }
+fn is_verbose() -> Bool { (UI_FLAGS & FLAG_VERBOSE) != 0 }
+fn is_no_interactive() -> Bool { (UI_FLAGS & FLAG_NO_INTERACTIVE) != 0 }
+fn use_ascii() -> Bool { (UI_FLAGS & FLAG_ASCII) != 0 }
+fn is_screen_reader() -> Bool { (UI_FLAGS & FLAG_SCREEN_READER) != 0 }
+fn is_json_mode() -> Bool { (UI_FLAGS & FLAG_JSON) != 0 }
+
+// Choose `ascii` when ASCII or screen-reader mode is active, else `unicode`.
+fn glyph(unicode: String, ascii: String) -> String {
+    if use_ascii() { ascii } else { unicode }
+}
+
+// Human-readable byte count (exact units, no rounding lies).
+fn format_bytes(bytes: Int) -> String {
+    let b = bytes as Float
+    let kib = 1024.0
+    let mib = 1024.0 * 1024.0
+    let gib = 1024.0 * 1024.0 * 1024.0
+    if b >= gib { format!("{:.2} GiB", b / gib) }
+    else if b >= mib { format!("{:.2} MiB", b / mib) }
+    else if b >= kib { format!("{:.1} KiB", b / kib) }
+    else { format!("{} B", bytes) }
+}
+
+// ---- Palette (monochrome ramp + two deliberate accents) ---------------------
+
+const FOREGROUND: String = "\x1b[38;2;228;228;228m"
+const MUTED: String = "\x1b[38;2;161;161;161m"
+const FAINT: String = "\x1b[38;2;113;113;113m"
+const STRONG: String = "\x1b[38;2;250;250;250m\x1b[1m"
+const SUCCESS: String = "\x1b[38;2;115;190;145m"
+const ERROR: String = "\x1b[38;2;225;90;90m"
+
+fn env_disables_color() -> Bool {
+    if is_screen_reader() { return true }
+    match sys.env.get("NO_COLOR") {
+        some v => !v.is_empty(),
+        none => false,
+    } || match sys.env.get("TERM") {
+        some t => t == "dumb",
+        none => false,
+    }
+}
+
+fn colors_enabled() -> Bool {
+    sys.io.stdout_is_terminal() && !env_disables_color()
+}
+
+fn stderr_colors_enabled() -> Bool {
+    sys.io.stderr_is_terminal() && !env_disables_color()
+}
+
+fn paint_with(enabled: Bool, prefix: String, value: String) -> String {
+    if enabled { prefix + value + RESET } else { value }
+}
+
+fn paint(prefix: String, value: String) -> String {
+    paint_with(colors_enabled(), prefix, value)
+}
+
+fn paint_stderr(prefix: String, value: String) -> String {
+    paint_with(stderr_colors_enabled(), prefix, value)
+}
+
+fn bold(value: String) -> String { paint(STRONG, value) }
+fn text(value: String) -> String { paint(FOREGROUND, value) }
+fn dim(value: String) -> String { paint(MUTED, value) }
+fn faint(value: String) -> String { paint(FAINT, value) }
+fn green(value: String) -> String { paint(SUCCESS, value) }
+fn red(value: String) -> String { paint(ERROR, value) }
+
+// Display width of a single char (combining=0, wide=2, else 1).
+fn char_width(ch: Char) -> Int {
+    let code = ch as Int
+    if code < 0x0300 { return 1 }
+    if code == 0x200d || code == 0xfe0e || code == 0xfe0f ||
+       (0x0300..=0x036f).contains(code) { return 0 }
+    if (0x1100..=0x11ff).contains(code) || (0x2e80..=0xa4cf).contains(code) ||
+       (0xac00..=0xd7af).contains(code) || (0xf900..=0xfaff).contains(code) ||
+       (0xfe10..=0xfe6f).contains(code) || (0xff00..=0xff60).contains(code) ||
+       (0xffe0..=0xffe6).contains(code) || (0x1f000..=0x1faff).contains(code) ||
+       (0x20000..=0x3ffff).contains(code) {
+        return 2
+    }
+    1
+}
+
+// Visible length, skipping ANSI escapes without allocating.
+fn visible_len(value: String) -> Int {
+    if !value.contains("\x1b") {
+        let mut w = 0
+        for ch in value.chars() { w += char_width(ch) }
+        return w
+    }
+    let chars = value.chars()
+    let mut width = 0
+    let mut i = 0
+    while i < chars.len() {
+        let ch = chars[i]
+        if ch == '\x1b' && i + 1 < chars.len() && chars[i + 1] == '[' {
+            i = i + 2
+            while i < chars.len() && !('@'..='~').contains(chars[i]) { i = i + 1 }
+            if i < chars.len() { i = i + 1 }
+            continue
+        }
+        width += char_width(ch)
+        i = i + 1
+    }
+    width
+}
+
+fn pad_display(value: String, width: Int) -> String {
+    let mut out = value
+    let padding = width - visible_len(value)
+    if padding > 0 { out = out + " ".repeat(padding) }
+    out
+}
+
+fn truncate(value: String, width: Int) -> String {
+    if width == 0 { return "" }
+    if visible_len(value) <= width { return value }
+    if width == 1 { return "…" }
+    let mut out = ""
+    let mut used = 0
+    for ch in value.chars() {
+        let size = char_width(ch)
+        if used + size > width - 1 { break }
+        out.push(ch)
+        used += size
+    }
+    out.push('…')
+    out
+}
+
+fn split_long_word(word: String, width: Int) -> []String {
+    let mut parts = []
+    let mut line = ""
+    let mut used = 0
+    for ch in word.chars() {
+        let size = char_width(ch)
+        if !line.is_empty() && used + size > width {
+            parts.push(line)
+            line = ""
+            used = 0
+        }
+        line.push(ch)
+        used += size
+    }
+    if !line.is_empty() { parts.push(line) }
+    if parts.is_empty() { parts.push("") }
+    parts
+}
+
+// Word-wrap `value` to `width` display columns, preserving blank lines.
+fn wrap_text(value: String, width: Int) -> []String {
+    if width < 1 { return [""] }
+    let mut lines = []
+    for paragraph in value.split("\n") {
+        let p = paragraph.trim_end_matches("\r")
+        let mut line = ""
+        let mut line_width = 0
+        for word in p.split_whitespace() {
+            let word_width = visible_len(word)
+            if word_width > width {
+                if !line.is_empty() {
+                    lines.push(line)
+                    line = ""
+                    line_width = 0
+                }
+                let mut pieces = split_long_word(word, width)
+                let last = pieces.pop().unwrap_or("")
+                for piece in pieces { lines.push(piece) }
+                line_width = visible_len(last)
+                line = last
+            } else if line.is_empty() {
+                line = word
+                line_width = word_width
+            } else if line_width + 1 + word_width <= width {
+                line.push(' ')
+                line.push_str(word)
+                line_width += 1 + word_width
+            } else {
+                lines.push(line)
+                line = word
+                line_width = word_width
+            }
+        }
+        if !line.is_empty() {
+            lines.push(line)
+        } else if p.is_empty() {
+            lines.push("")
+        }
+    }
+    if lines.is_empty() { lines.push("") }
+    lines
+}
+
+// ---- Status lines ----------------------------------------------------------
+
+fn success(message: String) -> Unit {
+    if is_quiet() { return }
+    let safe = util.sanitize_terminal_text(message, true)
+    if is_screen_reader() {
+        sys.io.println("OK: " + safe)
+    } else {
+        sys.io.println("\n" + green(glyph("✓", "[ok]")) + " " + text(safe) + "\n")
+    }
+}
+
+fn failure(message: String) -> Unit {
+    let safe = util.sanitize_terminal_text(message, true)
+    if is_screen_reader() {
+        sys.io.eprintln("ERROR: " + safe)
+    } else {
+        sys.io.eprintln("\n" + paint_stderr(ERROR, glyph("✗", "[err]")) + " " + safe + "\n")
+    }
+}
+
+// Structured, human-friendly error on stderr (or JSON when AIDC_ERROR_FORMAT=json).
+fn failure_detailed(err: AidError) -> Unit {
+    let d = err.details()
+    let json_err = match sys.env.get("AIDC_ERROR_FORMAT") {
+        some v => v.trim().eq_ignore_ascii_case("json"),
+        none => false,
+    }
+    if json_err {
+        match error_details_to_json(d).to_string() {
+            some rendered => sys.io.eprintln(rendered),
+            none => {}
+        }
+        return
+    }
+    let safe_msg = util.sanitize_terminal_text(d.message, true)
+    if is_screen_reader() {
+        sys.io.eprintln("ERROR (" + d.code + "): " + safe_msg)
+        match d.suggestion {
+            some s => sys.io.eprintln("Suggested fix: " + s),
+            none => {}
+        }
+        match d.hint_command {
+            some h => sys.io.eprintln("Diagnostics: " + h),
+            none => {}
+        }
+        return
+    }
+    sys.io.eprintln("\n" + paint_stderr(ERROR, glyph("✗", "[err]")) + " " + safe_msg)
+    if !is_quiet() && d.code != "CLI_USAGE" {
+        match d.suggestion {
+            some s => {
+                let safe_sug = util.sanitize_terminal_text(s, true)
+                sys.io.eprintln("  " + paint_stderr(MUTED, "Suggested fix:") + " " + safe_sug)
+            }
+            none => {}
+        }
+        let sep = glyph("·", "|")
+        let mut meta = "Error: " + d.code
+        match d.hint_command {
+            some h => meta = meta + " " + sep + " Run `" + h + "` for diagnostics",
+            none => {}
+        }
+        if is_verbose() { meta = meta + " " + sep + " " + d.doc_url }
+        sys.io.eprintln("  " + paint_stderr(FAINT, meta))
+    }
+    sys.io.eprintln("")
+}
+
+// Warnings stay monochrome: a bold mark, not a third accent colour.
+fn warn(message: String) -> Unit {
+    let safe = util.sanitize_terminal_text(message, true)
+    if is_screen_reader() {
+        sys.io.eprintln("WARN: " + safe)
+    } else {
+        sys.io.eprintln(paint_stderr(STRONG, glyph("!", "[warn]")) + " " + paint_stderr(FOREGROUND, safe))
+    }
+}
+
+fn info_line(message: String) -> Unit {
+    if is_quiet() { return }
+    let safe = util.sanitize_terminal_text(message, true)
+    if is_screen_reader() {
+        sys.io.println("INFO: " + safe)
+    } else {
+        sys.io.println("  " + dim(glyph("ℹ", "[i]")) + " " + text(safe))
+    }
+}
+
+fn detail(message: String) -> Unit {
+    if !is_verbose() || is_quiet() || is_json_mode() { return }
+    let safe = util.sanitize_terminal_text(message, true)
+    if is_screen_reader() {
+        sys.io.println("DETAIL: " + safe)
+    } else {
+        sys.io.println("  " + faint(safe))
+    }
+}
+
+fn step_banner(current: Int, total: Int, title: String) -> Unit {
+    if is_quiet() { return }
+    let safe = util.sanitize_terminal_text(title, true)
+    if is_screen_reader() {
+        sys.io.println("Step " + current.to_string() + " of " + total.to_string() + ": " + safe)
+    } else {
+        sys.io.println("\n  " + dim("Step " + current.to_string() + "/" + total.to_string()) + " " + bold(safe))
+    }
+}
+
+fn info(message: String) -> Unit {
+    if is_quiet() { return }
+    let safe = util.sanitize_terminal_text(message, true)
+    if is_screen_reader() {
+        sys.io.println(safe)
+        return
+    }
+    let width = sys.tty.terminal_width()
+    for line in wrap_text(safe, width - 2) {
+        sys.io.println("  " + text(line))
+    }
+}
+
+// ---- Headings --------------------------------------------------------------
+
+fn heading(text: String) -> Unit {
+    if is_quiet() { return }
+    if is_screen_reader() {
+        sys.io.println("\n" + text.to_ascii_uppercase())
+    } else {
+        sys.io.println("\n" + dim(text.to_ascii_uppercase()) + "\n")
+    }
+}
+
+// ---- Key / value block -----------------------------------------------------
+
+fn fields(rows: [] (String, Option<String>)) -> Unit {
+    let visible: [] (String, String) = rows.filter_map(|(label, value)| {
+        match value {
+            some v => some((label, util.sanitize_terminal_text(v, true))),
+            none => none,
+        }
+    })
+    if visible.is_empty() { return }
+    let width = sys.tty.terminal_width()
+    let max_label = visible.map(|(l, _)| visible_len(l)).max().unwrap_or(0)
+    let label_width = 24.min(1.max(max_label.min(width / 3)))
+    let value_width = 1.max(width - label_width - 6)
+    sys.io.println("")
+    for (label, value) in visible {
+        let label_size = visible_len(label)
+        if label_size > label_width {
+            for line in wrap_text(label, label_width) {
+                sys.io.println("  " + dim(line))
+            }
+            for line in wrap_text(value, 1.max(width - 4)) {
+                sys.io.println("    " + bold(line))
+            }
+            continue
+        }
+        if visible_len(value) <= value_width && !value.contains("\n") {
+            sys.io.println("  " + dim(pad_display(label, label_width)) + "  " + bold(value))
+        } else {
+            sys.io.println("  " + dim(label))
+            for line in wrap_text(value, value_width) {
+                sys.io.println("    " + bold(line))
+            }
+        }
+    }
+    sys.io.println("")
+}
+
+// ---- Responsive table ------------------------------------------------------
+
+fn allocate_column_widths(natural: []Int, headers: []String, available: Int) -> []Int {
+    let mut widths: []Int = natural.map_with_index(|index, n| {
+        n.min(6.max(18.min(visible_len(headers[index]))))
+    })
+    let mut remaining = available - widths.sum()
+    while remaining > 0 {
+        let mut target: Option<Int> = none
+        let mut largest_ratio = 0.0
+        for index in 0..widths.len() {
+            if widths[index] >= natural[index] { continue }
+            let ratio = natural[index] as Float / 1.0.max(widths[index] as Float)
+            if ratio > largest_ratio {
+                target = some(index)
+                largest_ratio = ratio
+            }
+        }
+        match target {
+            some index => {
+                widths[index] += 1
+                remaining -= 1
+            }
+            none => break,
+        }
+    }
+    widths
+}
+
+fn render_wide_table(headers: []String, rows: [] []String, natural: []Int, width: Int) -> Unit {
+    let gap = "  "
+    let available = 1.max(width - 3 - gap.len() * (headers.len() - 1))
+    let widths = if natural.sum() <= available { natural } else { allocate_column_widths(natural, headers, available) }
+    let header_lines: [] []String = headers.map_with_index(|index, header| wrap_text(header, widths[index]))
+    let header_height = header_lines.map(|l| l.len()).max().unwrap_or(1)
+    for line in 0..header_height {
+        let cells: []String = header_lines.map_with_index(|index, lines| {
+            dim(pad_display(lines.get_or(line, ""), widths[index]))
+        })
+        sys.io.println("  " + cells.join(gap))
+    }
+    let rule_ch = glyph("─", "-")
+    let rule_gap = glyph("──", "--")
+    let rule: []String = widths.map(|size| faint(rule_ch.repeat(size)))
+    if !is_screen_reader() {
+        sys.io.println("  " + rule.join(faint(rule_gap)))
+    }
+    for row in rows {
+        let cells: [] []String = row.map_with_index(|index, value| wrap_text(value, widths[index]))
+        let height = cells.map(|l| l.len()).max().unwrap_or(1)
+        for line in 0..height {
+            let rendered: []String = cells.map_with_index(|index, lines| {
+                text(pad_display(lines.get_or(line, ""), widths[index]))
+            })
+            sys.io.println("  " + rendered.join(gap))
+        }
+    }
+}
+
+fn table(headers: []String, rows: [] []String) -> Unit {
+    if headers.is_empty() { return }
+    if rows.is_empty() {
+        sys.io.println("\n" + faint("(empty)") + "\n")
+        return
+    }
+    let sanitized_rows: [] []String = rows.map(|row| {
+        row.map(|cell| util.sanitize_terminal_text(cell, true))
+    })
+    let rows = sanitized_rows
+    let natural: []Int = headers.map_with_index(|index, header| {
+        let mut m = visible_len(header)
+        for row in rows {
+            let v = visible_len(row.get_or(index, ""))
+            if v > m { m = v }
+        }
+        m
+    })
+    let width = sys.tty.terminal_width()
+    let minimum_table_width = 2 + headers.len() * 6 + (headers.len() - 1) * 2
+    sys.io.println("")
+    if width >= 72 && width >= minimum_table_width {
+        render_wide_table(headers, rows, natural, width)
+    } else {
+        let primary_width = 1.max(width - 4)
+        for row in rows {
+            let primary = row.get_or(0, "")
+            for title in wrap_text(primary, primary_width) {
+                sys.io.println("  " + bold(title))
+            }
+            let mut idx = 1
+            while idx < headers.len() {
+                let label = headers[idx] + ":"
+                for label_line in wrap_text(label, 1.max(width - 4)) {
+                    sys.io.println("    " + dim(label_line))
+                }
+                let value = row.get_or(idx, "")
+                for line in wrap_text(value, 1.max(width - 6)) {
+                    sys.io.println("      " + text(line))
+                }
+                idx += 1
+            }
+            sys.io.println("")
+        }
+    }
+    sys.io.println("")
+}
+
+// ---- Usage -----------------------------------------------------------------
+
+fn usage(body: String) -> Unit {
+    sys.io.println("")
+    for line in body.trim().split("\n") {
+        for wrapped in wrap_text(line, 1.max(sys.tty.terminal_width() - 2)) {
+            sys.io.println("  " + text(wrapped))
+        }
+    }
+    sys.io.println("")
+}
+
+// ---- Responsive command list -----------------------------------------------
+
+fn command_list(rows: [] (String, String)) -> Unit {
+    if rows.is_empty() { return }
+    let width = sys.tty.terminal_width()
+    let indent = "    "
+    let gap = "  "
+    let command_width = rows.map(|(c, _)| visible_len(c)).max().unwrap_or(0)
+    let align_columns = width >= 72 && command_width <= 30 &&
+                        width - indent.len() - command_width - gap.len() >= 24
+    sys.io.println("")
+    for (command, description) in rows {
+        if align_columns {
+            let description_width = 1.max(width - indent.len() - command_width - gap.len() - 1)
+            let description_lines = wrap_text(description, description_width)
+            sys.io.println(indent + bold(pad_display(command, command_width)) + gap +
+                           text(description_lines.get_or(0, "")))
+            let continuation = indent + " ".repeat(command_width) + gap
+            for line in description_lines.skip(1) {
+                sys.io.println(continuation + text(line))
+            }
+            continue
+        }
+        if visible_len(indent + command + gap + description) <= width {
+            sys.io.println(indent + bold(command) + gap + text(description))
+            continue
+        }
+        let safe_command = truncate(command, 1.max(width - indent.len()))
+        sys.io.println(indent + bold(safe_command))
+        let description_indent = indent + "  "
+        for line in wrap_text(description, 1.max(width - description_indent.len())) {
+            sys.io.println(description_indent + text(line))
+        }
+    }
+    sys.io.println("")
+}
+
+// ---- Machine-readable output -----------------------------------------------
+
+fn json_output(value: JsonValue) -> Unit {
+    match value.to_string_pretty() {
+        some t => sys.io.println(t),
+        none => sys.io.println("null"),
+    }
+}
+
+// ---- Banner ----------------------------------------------------------------
+
+fn show_banner(version: String) -> Unit {
+    if is_quiet() { return }
+    if is_screen_reader() {
+        sys.io.println("Ace ID CLI v" + version)
+        sys.io.println("")
+        return
+    }
+    sys.io.println("")
+    if use_ascii() {
+        sys.io.println("   " + bold("AIDC CLI") + " " + faint("v" + version))
+        sys.io.println("")
+        return
+    }
+    const WORDMARK: []String = ["   ▄▀█ █ █▀▄ █▀▀", "   █▀█ █ █▄▀ █▄▄"]
+    for line in WORDMARK {
+        sys.io.println(bold(line))
+    }
+    sys.io.println("   " + dim("CLI") + " " + faint("v" + version))
+    sys.io.println("")
+}
+
+// ---- Screen helpers --------------------------------------------------------
+
+fn clear_screen() -> Unit {
+    if !sys.io.stdout_is_terminal() || is_screen_reader() || is_quiet() ||
+       is_json_mode() || env_disables_color() {
+        return
+    }
+    sys.io.write_stdout("\x1b[H\x1b[2J")
+}

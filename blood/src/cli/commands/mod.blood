@@ -1,0 +1,33 @@
+// cli/commands/mod.blood — command module registry.
+// Port of rust/src/cli/commands/mod.rs, adapted to the PHASE0 split:
+// offline commands are ported; TLS-bound commands route to blocked().
+//
+// PARITY MARKER: blocked() returns a message that is NOT byte-identical to
+// Rust (which performs OAuth/TLS there). The Rust binary keeps serving these
+// commands; the npm wrapper dispatches per command (see blood/README.md).
+
+/// Explicit, user-facing failure for TLS-bound commands in the Blood build.
+/// NOT byte-identical by design — see the marker above.
+fn blocked(name: String) -> Result<Unit, AidError> {
+    Err(with_kind(ErrorKind::General,
+        "`aid " + name + "` requires TLS-backed authentication and is served by the \
+Rust binary in this release. Run it through the standard `aid` launcher \
+(the npm wrapper routes it automatically)."))
+}
+
+/// The Rust binary's update notice is printed by rust/src/update.rs after a
+/// successful chain when the user did not pass --quiet/--offline/--json/--help.
+/// The Blood binary keeps the decision logic but the notice itself is a
+/// network action; commands.pending_notice is a no-op stub until the update
+/// notice can be sourced from the last cached check (offline-safe display).
+fn maybe_notify_pending(argv: []String) {
+    // RECONCILE: port update::maybe_notify's offline display path
+    // (render cached availability from update-check.json without network).
+}
+
+// Ported offline commands:
+//   logout      <- rust/src/cli/commands/logout.rs
+//   cache       <- rust/src/cli/commands/cache.rs
+// Pending ports (each with its Rust tests as the oracle):
+//   config (show/validate/path), project (detect subcommands),
+//   sdk (status/repair), discover, migrate, completions.

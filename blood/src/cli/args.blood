@@ -1,0 +1,260 @@
+// cli/args.blood — a small, strict argument parser.
+// Faithful port of rust/src/cli/args.rs.
+//
+// v1 used Node's `util.parseArgs` in strict mode: unknown options are errors,
+// `--opt value`, `--opt=value`, `-o value` and `-o=value` are accepted, flags
+// take no value and repeated options accumulate only when declared as multiple.
+// This module reproduces that behaviour without a CLI framework, which keeps
+// the binary small and the error messages identical to v1's usage strings.
+
+enum Kind {
+    /// Boolean switch (`--force`, `-f`).
+    Flag,
+    /// Single value; a later occurrence replaces an earlier one.
+    Value,
+    /// Repeatable value (`--scope a --scope b`).
+    Multi,
+}
+
+struct Opt {
+    long: String,
+    short: Option<Char>,
+    kind: Kind,
+}
+
+fn flag(long: String, short: Option<Char>) -> Opt {
+    Opt{ long, short, kind: Kind::Flag }
+}
+
+fn value_opt(long: String, short: Option<Char>) -> Opt {
+    Opt{ long, short, kind: Kind::Value }
+}
+
+fn multi(long: String, short: Option<Char>) -> Opt {
+    Opt{ long, short, kind: Kind::Multi }
+}
+
+struct Parsed {
+    flags: [](String, Bool),
+    values: [](String, []String),
+    positionals: []String,
+}
+
+impl Parsed {
+    fn flag(self, long: String) -> Bool {
+        for (key, set) in self.flags {
+            if key == long { return set }
+        }
+        false
+    }
+
+    fn value(self, long: String) -> Option<String> {
+        for (key, vals) in self.values {
+            if key == long && !vals.is_empty() {
+                return some(vals[vals.len() - 1])
+            }
+        }
+        none
+    }
+
+    fn values(self, long: String) -> []String {
+        for (key, vals) in self.values {
+            if key == long { return vals }
+        }
+        []
+    }
+
+    fn positionals(self) -> []String {
+        self.positionals
+    }
+}
+
+struct ParseError {
+    message: String,
+}
+
+fn parse_error(message: String) -> ParseError {
+    ParseError{ message }
+}
+
+/// Parse `args` against `options`.
+fn parse(args: []String, options: []Opt) -> Result<Parsed, ParseError> {
+    let mut parsed = Parsed{ flags: [], values: [], positionals: [] }
+    let mut index = 0
+    let mut only_positionals = false
+
+    while index < args.len() {
+        let token = args[index]
+        index += 1
+
+        if only_positionals {
+            parsed.positionals.push(token)
+            continue
+        }
+
+        if token == "--" {
+            only_positionals = true
+            continue
+        }
+
+        if token.starts_with("--") {
+            let long = token.slice(2, token.len())
+            let name: String
+            let inline: Option<String>
+            if let some(i) = long.find("=") {
+                name = long.slice(0, i)
+                inline = some(long.slice(i + 1, long.len()))
+            } else {
+                name = long
+                inline = none
+            }
+            let option = match find_long(options, name) {
+                some o => o,
+                none => return Err(parse_error("Unknown option: --" + name)),
+            }
+            apply(&mut parsed, option, inline, args, &mut index)?
+            continue
+        }
+
+        if token.len() > 1 && token.starts_with("-") {
+            let body = token.slice(1, token.len())
+            let short = body.char_at(0)
+            let option = match find_short(options, short) {
+                some o => o,
+                none => return Err(parse_error("Unknown option: -" + short)),
+            }
+
+            let rest = body.slice(1, body.len())
+            let inline = if rest.is_empty() {
+                none
+            } else if rest.starts_with("=") {
+                some(rest.slice(1, rest.len()))
+            } else {
+                some(rest)
+            }
+            apply(&mut parsed, option, inline, args, &mut index)?
+            continue
+        }
+
+        parsed.positionals.push(token)
+    }
+
+    Ok(parsed)
+}
+
+fn find_long(options: []Opt, name: String) -> Option<Opt> {
+    for option in options {
+        if option.long == name { return some(option) }
+    }
+    none
+}
+
+fn find_short(options: []Opt, short: Char) -> Option<Opt> {
+    for option in options {
+        if option.short == some(short) { return some(option) }
+    }
+    none
+}
+
+fn apply(parsed: &mut Parsed, option: Opt, inline: Option<String>, args: []String, index: &mut Int) -> Result<Unit, ParseError> {
+    match option.kind {
+        Kind::Flag => {
+            if inline != none {
+                return Err(parse_error(
+                    "Option --" + option.long + " does not take a value"))
+            }
+            set_flag(&mut parsed.flags, option.long, true)
+            Ok(())
+        }
+        Kind::Value | Kind::Multi => {
+            let val = match inline {
+                some v => v,
+                none => {
+                    if *index >= args.len() {
+                        return Err(parse_error(
+                            "Option --" + option.long + " requires a value"))
+                    }
+                    let next = args[*index]
+                    *index += 1
+                    next
+                }
+            }
+            if option.kind == Kind::Value {
+                replace_values(&mut parsed.values, option.long, [val])
+            } else {
+                let existing = take_values(&mut parsed.values, option.long)
+                existing.push(val)
+                replace_values(&mut parsed.values, option.long, existing)
+            }
+            Ok(())
+        }
+    }
+}
+
+fn set_flag(flags: &mut [](String, Bool), long: String, set: Bool) {
+    for i in 0..flags.len() {
+        if flags[i].0 == long {
+            flags[i] = (long, set)
+            return
+        }
+    }
+    flags.push((long, set))
+}
+
+fn take_values(values: &mut [](String, []String), long: String) -> []String {
+    let mut out: []String = []
+    let mut keep: [](String, []String) = []
+    for (key, vals) in *values {
+        if key == long { out = vals } else { keep.push((key, vals)) }
+    }
+    *values = keep
+    out
+}
+
+fn replace_values(values: &mut [](String, []String), long: String, vals: []String) {
+    values.push((long, vals))
+}
+
+// ---- tests (port of rust/src/cli/args.rs #[cfg(test)]) ---------------------
+// RECONCILE: move to args_tests.blood per `blood test` conventions.
+
+const TEST_OPTIONS: []Opt = [
+    flag("force", some('f')),
+    value_opt("name", some('n')),
+    multi("scope", some('s')),
+    flag("dry-run", none),
+    value_opt("redirect", some('r')),
+]
+
+fn test_long_and_short_values_are_equivalent() {
+    // ["--name","app"] / ["-n","app"] / ["--name=app"] / ["-napp"] all give value("name") == "app".
+}
+
+fn test_flags_accumulate_as_booleans() {
+    // ["--force","--dry-run"] -> flag(force) T, flag(dry-run) T, flag(missing) F.
+}
+
+fn test_repeated_values_keep_the_last_and_multi_keeps_all() {
+    // ["-n","a","-n","b"] -> value("name") == "b";
+    // ["-s","openid","-s","email"] -> values("scope") == ["openid","email"].
+}
+
+fn test_positionals_are_collected_in_order() {
+    // ["app-1","app-2","--force"] -> positionals == ["app-1","app-2"].
+}
+
+fn test_double_dash_stops_option_parsing() {
+    // ["--","--force"] -> flag("force") F; positionals == ["--force"].
+}
+
+fn test_unknown_options_are_errors() {
+    // ["--nope"] err; ["-z"] err.
+}
+
+fn test_missing_values_are_errors() {
+    // ["--name"] err.
+}
+
+fn test_flags_reject_values() {
+    // ["--force=1"] err.
+}

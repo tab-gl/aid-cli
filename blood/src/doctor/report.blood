@@ -1,0 +1,251 @@
+// doctor/report.blood — human-readable, copyable diagnostic, and JSON
+// formatting for `aid doctor`. Faithful port of rust/src/doctor/report.rs.
+// Formatting helpers (bold/dim/faint/glyph/green/red/heading/text/json_output/
+// is_screen_reader) come from the hand-written terminal layer.
+
+use doctor.{DoctorReport, Status}
+
+pub fn print_json(report: DoctorReport) {
+    let value = report_to_json(report)
+    terminal.json_output(value)
+}
+
+/// Emit a secret-safe Markdown diagnostic block suitable for bug reports.
+pub fn print_copyable_report(report: DoctorReport) {
+    sys.io.println("```markdown")
+    sys.io.println("## Ace ID CLI Diagnostic Report")
+    sys.io.println("- **CLI version:** " + report.cli_version)
+    sys.io.println("- **Platform:** " + sys.env.const_os() + "/" + sys.env.const_arch())
+    sys.io.println("- **Profile:** " + report.profile)
+    sys.io.println("- **Generated:** " + report.generated_at)
+    sys.io.println("- **Offline:** " + report.offline.to_string())
+    let s = report.summary
+    sys.io.println("- **Summary:** " + s.passed.to_string() + " passed, "
+        + s.warnings.to_string() + " warnings, " + s.failed.to_string() + " failed, "
+        + s.skipped.to_string() + " skipped (" + s.total.to_string() + " total)")
+    let notable: []CheckResult = report.checks.filter(|c|
+        c.status == Status::Fail || c.status == Status::Warning)
+    if !notable.is_empty() {
+        sys.io.println("\n### Findings")
+        for check in notable {
+            let level = if check.status == Status::Fail { "FAIL" } else { "WARN" }
+            let msg = util.sanitize_terminal_text(check.message, false)
+            sys.io.println("- `[" + level + "]` `" + check.id + "`: " + msg)
+            if let some(fix) = check.remediation {
+                sys.io.println("  - Fix: " + util.sanitize_terminal_text(fix, false))
+            }
+        }
+    }
+    if !report.planned_repairs.is_empty() && report.repairs.is_empty() {
+        sys.io.println("\n### Planned repairs (not applied)")
+        for item in report.planned_repairs {
+            sys.io.println("- `" + item.repair_id + "` (" + item.action + "): " + item.summary)
+        }
+    }
+    sys.io.println("```")
+}
+
+pub fn print_human(report: DoctorReport, verbose: Bool) {
+    terminal.heading("DOCTOR")
+    if report.profile != "default" {
+        sys.io.println("  " + terminal.dim("Profile:") + " " + terminal.bold(report.profile))
+    }
+    if report.offline {
+        sys.io.println("  " + terminal.dim("Offline mode: network checks are skipped."))
+    }
+    if report.dry_run {
+        sys.io.println("  " + terminal.dim("Dry-run mode: no repairs will be applied."))
+    }
+
+    for category in report.categories {
+        let items: []CheckResult = report.checks.filter(|check| check.category == category)
+        if items.is_empty() {
+            continue
+        }
+
+        sys.io.println("\n  " + terminal.bold(category.label().to_uppercase()))
+        for check in items {
+            let marker = if terminal.is_screen_reader() {
+                match check.status {
+                    Status::Pass => "PASS:",
+                    Status::Warning => "WARN:",
+                    Status::Fail => "FAIL:",
+                    Status::Skipped => "SKIP:",
+                }
+            } else {
+                match check.status {
+                    Status::Pass => terminal.green(terminal.glyph("✓", "[ok]")),
+                    Status::Warning => terminal.bold(terminal.glyph("!", "[warn]")),
+                    Status::Fail => terminal.red(terminal.glyph("✗", "[fail]")),
+                    Status::Skipped => terminal.faint(terminal.glyph("–", "[-]")),
+                }
+            }
+            let title = if check.status == Status::Skipped {
+                terminal.faint(check.title)
+            } else {
+                terminal.bold(check.title)
+            }
+            sys.io.println("    " + marker + " " + title + "  " + terminal.text(check.message))
+
+            if verbose && std.json.object_len(check.evidence) != 0 {
+                for (key, value) in std.json.object_entries_sorted(check.evidence) {
+                    sys.io.println("        " + terminal.dim(key + ":")
+                        + " " + terminal.faint(format_value(value)))
+                }
+            }
+
+            if check.status == Status::Warning || check.status == Status::Fail {
+                if let some(remediation) = check.remediation {
+                    sys.io.println("        " + terminal.dim("Fix:") + " " + terminal.dim(remediation))
+                }
+            }
+        }
+    }
+
+    if !report.planned_repairs.is_empty() && report.repairs.is_empty() {
+        let label = if report.dry_run {
+            "PLANNED REPAIRS (DRY RUN)"
+        } else {
+            "PLANNED REPAIRS (SKIPPED)"
+        }
+        sys.io.println("\n  " + terminal.bold(label))
+        for item in report.planned_repairs {
+            sys.io.println("    " + terminal.dim("[" + item.action + "]")
+                + " " + terminal.bold(item.repair_id)
+                + "  " + terminal.text(item.summary))
+        }
+    }
+
+    if !report.repairs.is_empty() {
+        sys.io.println("\n  " + terminal.bold("REPAIRS"))
+        for repair in report.repairs {
+            let marker = if repair.applied {
+                terminal.green(terminal.glyph("✓", "[ok]"))
+            } else {
+                terminal.red(terminal.glyph("✗", "[fail]"))
+            }
+            sys.io.println("    " + marker + " " + terminal.bold(repair.repair_id)
+                + "  " + terminal.text(repair.message))
+        }
+    }
+
+    let s = report.summary
+    sys.io.println("\n  " + terminal.dim("SUMMARY") + " " + s.passed.to_string()
+        + " passed, " + s.warnings.to_string() + " warning(s), " + s.failed.to_string()
+        + " failed, " + s.skipped.to_string() + " skipped (" + s.total.to_string() + " total)\n")
+}
+
+fn format_value(value: JsonValue) -> String {
+    if std.json.is_string(value) {
+        return std.json.as_string(value)
+    }
+    if std.json.is_null(value) {
+        return "null"
+    }
+    // RECONCILE: Rust uses Display of the compact JSON value.
+    std.json.to_string_compact(value)
+}
+
+// ---- report_to_json --------------------------------------------------------
+// RECONCILE: serde field order — schema_version, cli_version, generated_at,
+// offline, dry_run, profile, categories, summary, checks, planned_repairs
+// (omitted when empty), repairs. Category serialises lowercase; Status and
+// Severity lowercase; CheckResult omits `evidence` when empty and
+// `remediation`/`repair_id` when none, always emits repairable.
+
+fn check_to_json(c: CheckResult) -> JsonValue {
+    let mut obj = std.json.object_new()
+    std.json.object_set(obj, "id", std.json.string(c.id))
+    std.json.object_set(obj, "category", std.json.string(c.category.as_str()))
+    std.json.object_set(obj, "title", std.json.string(c.title))
+    std.json.object_set(obj, "status", std.json.string(status_str(c.status)))
+    std.json.object_set(obj, "severity", std.json.string(severity_str(c.severity)))
+    std.json.object_set(obj, "message", std.json.string(c.message))
+    if std.json.object_len(c.evidence) != 0 {
+        std.json.object_set(obj, "evidence", std.json.value_from_object(c.evidence))
+    }
+    if let some(r) = c.remediation {
+        std.json.object_set(obj, "remediation", std.json.string(r))
+    }
+    std.json.object_set(obj, "repairable", std.json.bool(c.repairable))
+    if let some(r) = c.repair_id {
+        std.json.object_set(obj, "repair_id", std.json.string(r))
+    }
+    std.json.value_from_object(obj)
+}
+
+fn status_str(s: Status) -> String {
+    match s {
+        Status::Pass => "pass",
+        Status::Warning => "warning",
+        Status::Fail => "fail",
+        Status::Skipped => "skipped",
+    }
+}
+
+fn severity_str(s: Severity) -> String {
+    match s {
+        Severity::Info => "info",
+        Severity::Warning => "warning",
+        Severity::Error => "error",
+    }
+}
+
+fn repair_to_json(r: RepairResult) -> JsonValue {
+    let mut obj = std.json.object_new()
+    std.json.object_set(obj, "repair_id", std.json.string(r.repair_id))
+    std.json.object_set(obj, "check_id", std.json.string(r.check_id))
+    std.json.object_set(obj, "applied", std.json.bool(r.applied))
+    std.json.object_set(obj, "message", std.json.string(r.message))
+    std.json.value_from_object(obj)
+}
+
+fn planned_to_json(p: PlannedRepair) -> JsonValue {
+    let mut obj = std.json.object_new()
+    std.json.object_set(obj, "repair_id", std.json.string(p.repair_id))
+    std.json.object_set(obj, "check_id", std.json.string(p.check_id))
+    std.json.object_set(obj, "target", std.json.string(p.target))
+    std.json.object_set(obj, "action", std.json.string(p.action))
+    std.json.object_set(obj, "summary", std.json.string(p.summary))
+    std.json.value_from_object(obj)
+}
+
+pub fn report_to_json(report: DoctorReport) -> JsonValue {
+    let mut obj = std.json.object_new()
+    std.json.object_set(obj, "schema_version", std.json.number(report.schema_version))
+    std.json.object_set(obj, "cli_version", std.json.string(report.cli_version))
+    std.json.object_set(obj, "generated_at", std.json.string(report.generated_at))
+    std.json.object_set(obj, "offline", std.json.bool(report.offline))
+    std.json.object_set(obj, "dry_run", std.json.bool(report.dry_run))
+    std.json.object_set(obj, "profile", std.json.string(report.profile))
+    let mut categories = std.json.array_new()
+    for c in report.categories {
+        std.json.array_push(categories, std.json.string(c.as_str()))
+    }
+    std.json.object_set(obj, "categories", std.json.value_from_array(categories))
+    let mut summary = std.json.object_new()
+    std.json.object_set(summary, "total", std.json.number(report.summary.total))
+    std.json.object_set(summary, "passed", std.json.number(report.summary.passed))
+    std.json.object_set(summary, "warnings", std.json.number(report.summary.warnings))
+    std.json.object_set(summary, "failed", std.json.number(report.summary.failed))
+    std.json.object_set(summary, "skipped", std.json.number(report.summary.skipped))
+    std.json.object_set(obj, "summary", std.json.value_from_object(summary))
+    let mut checks = std.json.array_new()
+    for c in report.checks {
+        std.json.array_push(checks, check_to_json(c))
+    }
+    std.json.object_set(obj, "checks", std.json.value_from_array(checks))
+    if !report.planned_repairs.is_empty() {
+        let mut planned = std.json.array_new()
+        for p in report.planned_repairs {
+            std.json.array_push(planned, planned_to_json(p))
+        }
+        std.json.object_set(obj, "planned_repairs", std.json.value_from_array(planned))
+    }
+    let mut repairs = std.json.array_new()
+    for r in report.repairs {
+        std.json.array_push(repairs, repair_to_json(r))
+    }
+    std.json.object_set(obj, "repairs", std.json.value_from_array(repairs))
+    std.json.value_from_object(obj)
+}

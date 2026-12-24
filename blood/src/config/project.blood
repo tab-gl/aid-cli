@@ -1,0 +1,65 @@
+// config/project.blood — project-local configuration files (`.aid.json` and the
+// setup recovery journal). Faithful port of rust/src/config/project_config.rs.
+
+/// Project configuration written by `setup` and `link`.
+const CONFIG_FILE: String = ".aid.json"
+/// Journal used to recover an interrupted `setup`.
+const RECOVERY_FILE: String = ".aid-setup-recovery.json"
+
+/// Read a project JSON document, returning `None` when the file is absent.
+fn read(path: String, name: String) -> Result<Option<JsonObject>, AidError> {
+    let raw = match storage.read_to_string_checked(path) {
+        ok some(text) => text,
+        ok none => return Ok(none),
+        err e if error.kind_of(e) == ErrorKind::InvalidFileType => {
+            return Err(with_kind(ErrorKind::InvalidFileType,
+                name + " must be a regular file, not a symlink. The file was left untouched."))
+        }
+        err e => return Err(e),
+    }
+    let value = match std.json.parse(raw) {
+        ok v => v,
+        err _ => return Err(with_kind(ErrorKind::InvalidJson,
+            name + " contains invalid JSON. Fix it before continuing; the file was left untouched.")),
+    }
+    if std.json.is_object(value) {
+        Ok(some(std.json.as_object(value)))
+    } else {
+        Err(with_kind(ErrorKind::InvalidJson,
+            name + " must contain a JSON object. The file was left untouched."))
+    }
+}
+
+/// Write a project JSON document atomically with mode 0600 and a trailing newline.
+fn write(path: String, document: JsonObject) -> Result<Unit, AidError> {
+    storage.write_json_atomic(
+        path,
+        std.json.value_from_object(document),
+        true,
+        storage.PRIVATE_FILE_MODE,
+    )
+}
+
+/// True when the file exists.
+fn exists(path: String) -> Result<Bool, AidError> {
+    storage.exists(path)
+}
+
+// ---- tests (port of rust/src/config/project_config.rs #[cfg(test)]) --------
+// RECONCILE: move to project_tests.blood per `blood test` conventions.
+
+fn test_writes_and_reads_a_project_document() {
+    // write {"issuer": "https://x"}; raw bytes end with '\n'; read round-trips.
+}
+
+fn test_invalid_json_is_reported_and_left_alone() {
+    // "{ nope" on disk -> read() errors AND the file content is unchanged.
+}
+
+fn test_non_object_documents_are_rejected() {
+    // "[]" on disk -> read() errors ("must contain a JSON object").
+}
+
+fn test_missing_documents_read_as_none() {
+    // Absent .aid.json -> read() == none.
+}

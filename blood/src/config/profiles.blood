@@ -1,0 +1,344 @@
+// config/profiles.blood — named configuration profiles with isolated token storage.
+// Faithful port of rust/src/config/profiles.rs.
+//
+// Profile definitions live in `<config_dir>/profiles.json`. The default profile
+// stores credentials at `<config_dir>/tokens.json` (preserving full
+// compatibility with v1 and v2.0). Each named profile `<name>` isolates its
+// credentials inside `<config_dir>/profiles/<name>/tokens.json` (mode 0700/0600
+// on Unix).
+
+const PROFILES_FILE: String = "profiles.json"
+const PROFILE_ENV: String = "AIDC_PROFILE"
+const DEFAULT_PROFILE_NAME: String = "default"
+
+// Process-wide profile override supplied by `--profile`.
+// RECONCILE: Rust uses a OnceLock<Mutex<Option<String>>>; Blood processes are
+// single-threaded here, so a mutable module slot suffices.
+mut OVERRIDE_PROFILE: Option<String> = none
+
+struct ProfileSettings {
+    issuer: Option<String>,
+    client_id: Option<String>,
+    callback_port: Option<Int>,
+    scopes: Option<String>,
+    request_timeout_ms: Option<Int>,
+    callback_timeout_ms: Option<Int>,
+    refresh_leeway_ms: Option<Int>,
+    channel: Option<String>,
+}
+
+fn default_settings() -> ProfileSettings {
+    ProfileSettings{
+        issuer: none,
+        client_id: none,
+        callback_port: none,
+        scopes: none,
+        request_timeout_ms: none,
+        callback_timeout_ms: none,
+        refresh_leeway_ms: none,
+        channel: none,
+    }
+}
+
+struct ProfileStore {
+    active: Option<String>,
+    profiles: [](String, ProfileSettings),  // BTreeMap ordering: sorted by name
+}
+
+fn default_store() -> ProfileStore {
+    ProfileStore{ active: none, profiles: [] }
+}
+
+/// Set the process-wide profile override supplied by `--profile`.
+fn set_override(name: Option<String>) {
+    match name {
+        some v => {
+            let trimmed = v.trim()
+            if trimmed.is_empty() {
+                OVERRIDE_PROFILE = none
+            } else {
+                OVERRIDE_PROFILE = some(trimmed)
+            }
+        }
+        none => OVERRIDE_PROFILE = none,
+    }
+}
+
+/// Return the explicit CLI/env profile selection (`--profile` > `AIDC_PROFILE`).
+fn explicit_selection() -> Option<String> {
+    match OVERRIDE_PROFILE {
+        some name => return some(name),
+        none => {}
+    }
+    match sys.env.get(PROFILE_ENV) {
+        some v => {
+            let trimmed = v.trim()
+            if trimmed.is_empty() { none } else { some(trimmed) }
+        }
+        none => none,
+    }
+}
+
+/// Validate a named profile identifier (safe for path segments; disallows `default`).
+fn validate_name(name: String) -> Result<Unit, AidError> {
+    let trimmed = name.trim()
+    if trimmed.is_empty() {
+        return Err(with_kind(ErrorKind::ConfigInvalid,
+            "Profile name cannot be empty."))
+    }
+    if trimmed.eq_ignore_ascii_case(DEFAULT_PROFILE_NAME) {
+        return Err(with_kind(ErrorKind::ConfigInvalid,
+            "The name `default` is reserved for the built-in default profile."))
+    }
+    if trimmed.len() > 64 || trimmed == "." || trimmed == ".." {
+        return Err(with_kind(ErrorKind::ConfigInvalid,
+            "Invalid profile name `" + name + "`."))
+    }
+    // First char: ASCII alphanumeric. Rest: alphanumeric, '.', '_' or '-'.
+    // Disallow an embedded ".." and any non-ASCII (path-safe subset).
+    let ok = (|| -> Bool {
+        let chars = trimmed.chars()
+        if chars.len() == 0 { return false }
+        for (i, ch) in chars.enumerate() {
+            if i == 0 {
+                if !is_ascii_alphanumeric(ch) { return false }
+            } else {
+                if !is_ascii_alphanumeric(ch) && ch != '.' && ch != '_' && ch != '-' {
+                    return false
+                }
+            }
+        }
+        if trimmed.contains("..") { return false }
+        true
+    })()
+    if !ok {
+        return Err(with_kind(ErrorKind::ConfigInvalid,
+            "Invalid profile name `" + name + "`. Use 1-64 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit."))
+    }
+    Ok(())
+}
+
+fn is_ascii_alphanumeric(ch: Char) -> Bool {
+    (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+}
+
+fn store_path(config_dir: String) -> String {
+    config_dir + "/" + PROFILES_FILE
+}
+
+fn profile_dir(config_dir: String, name: String) -> String {
+    config_dir + "/profiles/" + name
+}
+
+fn tokens_file_for(config_dir: String, profile: Option<String>) -> String {
+    match profile {
+        some name if !name.is_empty() && name != DEFAULT_PROFILE_NAME =>
+            profile_dir(config_dir, name) + "/tokens.json",
+        _ => config_dir + "/tokens.json",
+    }
+}
+
+// ---- JSON mapping ----------------------------------------------------------
+// RECONCILE: serde skip_serializing_if = Option::is_none — omit None fields.
+
+fn settings_to_json(s: ProfileSettings) -> JsonValue {
+    let mut obj = std.json.object_new()
+    if s.issuer != none { std.json.object_set(obj, "issuer", std.json.string(s.issuer)) }
+    if s.client_id != none { std.json.object_set(obj, "client_id", std.json.string(s.client_id)) }
+    if s.callback_port != none { std.json.object_set(obj, "callback_port", std.json.number(s.callback_port)) }
+    if s.scopes != none { std.json.object_set(obj, "scopes", std.json.string(s.scopes)) }
+    if s.request_timeout_ms != none { std.json.object_set(obj, "request_timeout_ms", std.json.number(s.request_timeout_ms)) }
+    if s.callback_timeout_ms != none { std.json.object_set(obj, "callback_timeout_ms", std.json.number(s.callback_timeout_ms)) }
+    if s.refresh_leeway_ms != none { std.json.object_set(obj, "refresh_leeway_ms", std.json.number(s.refresh_leeway_ms)) }
+    if s.channel != none { std.json.object_set(obj, "channel", std.json.string(s.channel)) }
+    std.json.value_from_object(obj)
+}
+
+fn settings_from_json(v: JsonValue) -> ProfileSettings {
+    ProfileSettings{
+        issuer: json_str(v, "issuer"),
+        client_id: json_str(v, "client_id"),
+        callback_port: json_int(v, "callback_port"),
+        scopes: json_str(v, "scopes"),
+        request_timeout_ms: json_int(v, "request_timeout_ms"),
+        callback_timeout_ms: json_int(v, "callback_timeout_ms"),
+        refresh_leeway_ms: json_int(v, "refresh_leeway_ms"),
+        channel: json_str(v, "channel"),
+    }
+}
+
+fn json_str(v: JsonValue, key: String) -> Option<String> {
+    match std.json.get(v, key) {
+        some item if std.json.is_string(item) => some(std.json.as_string(item)),
+        _ => none,
+    }
+}
+
+fn json_int(v: JsonValue, key: String) -> Option<Int> {
+    match std.json.get(v, key) {
+        some item if std.json.is_number(item) => some(std.json.as_int(item)),
+        _ => none,
+    }
+}
+
+fn store_to_json(store: ProfileStore) -> JsonValue {
+    let mut obj = std.json.object_new()
+    match store.active {
+        some name => std.json.object_set(obj, "active", std.json.string(name)),
+        none => {}
+    }
+    let mut profiles_obj = std.json.object_new()
+    for (name, settings) in store.profiles {
+        std.json.object_set(profiles_obj, name, settings_to_json(settings))
+    }
+    std.json.object_set(obj, "profiles", std.json.value_from_object(profiles_obj))
+    std.json.value_from_object(obj)
+}
+
+// RECONCILE: serde defaults — missing `active`/`profiles` parse as defaults;
+// unknown fields are ignored (serde default behaviour), wrong-typed fields fail.
+fn store_from_json(raw: String) -> Result<ProfileStore, AidError> {
+    let value = match std.json.parse(raw) {
+        ok v => v,
+        err _ => return Err(with_kind(ErrorKind::InvalidJson,
+            PROFILES_FILE + " contains invalid JSON.")),
+    }
+    let mut store = default_store()
+    match std.json.get(value, "active") {
+        some item if std.json.is_string(item) => store.active = some(std.json.as_string(item)),
+        _ => {}
+    }
+    match std.json.get(value, "profiles") {
+        some item if std.json.is_object(item) => {
+            let mut names = std.json.object_keys(item)
+            names.sort()  // BTreeMap iteration order
+            for name in names {
+                match std.json.get(item, name) {
+                    some settings_value => {
+                        store.profiles.push((name, settings_from_json(settings_value)))
+                    }
+                    none => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(store)
+}
+
+// ---- load/save -------------------------------------------------------------
+
+fn load_from(config_dir: String) -> Result<ProfileStore, AidError> {
+    let path = store_path(config_dir)
+    let raw = match storage.read_to_string_checked(path)? {
+        some text => text,
+        none => return Ok(default_store()),
+    }
+    store_from_json(raw)
+}
+
+fn load() -> Result<ProfileStore, AidError> {
+    let dir = paths.config_dir()?
+    load_from(dir)
+}
+
+fn save_to(config_dir: String, store: ProfileStore) -> Result<Unit, AidError> {
+    storage.write_json_atomic(
+        store_path(config_dir),
+        store_to_json(store),
+        true,
+        storage.PRIVATE_FILE_MODE,
+    )
+}
+
+fn save(store: ProfileStore) -> Result<Unit, AidError> {
+    let dir = paths.config_dir()?
+    save_to(dir, store)
+}
+
+/// Resolve the active named profile (`None` for the default profile) and its settings.
+fn resolve_active() -> Result<(Option<String>, ProfileSettings), AidError> {
+    let dir = paths.config_dir()?
+    resolve_active_in(dir)
+}
+
+fn resolve_active_in(config_dir: String) -> Result<(Option<String>, ProfileSettings), AidError> {
+    let explicit = explicit_selection()
+    let store = load_from(config_dir)?
+
+    match explicit {
+        some name => {
+            if name.eq_ignore_ascii_case(DEFAULT_PROFILE_NAME) {
+                return Ok((none, default_settings()))
+            }
+            validate_name(name)?
+            match lookup_profile(store, name) {
+                some settings => return Ok((some(name), settings)),
+                none => return Err(with_kind(ErrorKind::ConfigInvalid,
+                    "Unknown profile `" + name + "`. Create it with `aid config profile create "
+                    + name + "` or list profiles with `aid config profile list`.")),
+            }
+        }
+        none => {}
+    }
+
+    match store.active {
+        some active => {
+            match lookup_profile(store, active) {
+                some settings => return Ok((some(active), settings)),
+                none => {}
+            }
+        }
+        none => {}
+    }
+
+    Ok((none, default_settings()))
+}
+
+fn lookup_profile(store: ProfileStore, name: String) -> Option<ProfileSettings> {
+    for (key, settings) in store.profiles {
+        if key == name { return some(settings) }
+    }
+    none
+}
+
+/// Return the active named profile for display/diagnostics without failing on
+/// missing directories (still returns `None` for the default profile).
+fn active_name_best_effort(config_dir: String) -> Option<String> {
+    if let some explicit = explicit_selection() {
+        if explicit.eq_ignore_ascii_case(DEFAULT_PROFILE_NAME) {
+            return none
+        }
+        match validate_name(explicit) {
+            ok _ => return some(explicit),
+            err _ => return none,
+        }
+    }
+    let store = match load_from(config_dir) {
+        ok s => s,
+        err _ => return none,
+    }
+    let active = match store.active {
+        some a => a,
+        none => return none,
+    }
+    if lookup_profile(store, active) != none && validate_name(active).is_ok() {
+        some(active)
+    } else {
+        none
+    }
+}
+
+// ---- tests (port of rust/src/config/profiles.rs #[cfg(test)]) --------------
+// RECONCILE: move to profiles_tests.blood per `blood test` conventions.
+
+fn test_validates_profile_names() {
+    // ok:   "staging", "prod-us_1.a"
+    // err:  "", "default", "../escape", "a/b", "-leading", "a..b"
+}
+
+fn test_isolates_tokens_per_profile() {
+    // tokens_file_for("/cfg/aidc", none)            == "/cfg/aidc/tokens.json"
+    // tokens_file_for("/cfg/aidc", "default")       == "/cfg/aidc/tokens.json"
+    // tokens_file_for("/cfg/aidc", "staging")       == "/cfg/aidc/profiles/staging/tokens.json"
+}

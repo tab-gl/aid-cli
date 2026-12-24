@@ -1,0 +1,243 @@
+// terminal/prompts.blood — interactive prompts, arrow-key selection, searchable menus.
+// Faithful port of rust/src/terminal/prompts.rs. Zero external dependencies:
+// raw mode is entered via sys.tty (wrapped OS calls) and always restored on drop.
+// Falls back to numbered text prompts when screen-reader mode or raw mode is
+// unavailable.
+
+fn is_interactive() -> Bool {
+    !is_no_interactive() && !is_json_mode() &&
+    sys.io.stdin_is_terminal() && sys.io.stdout_is_terminal()
+}
+
+struct SelectOption {
+    label: String,
+    description: Option<String>,
+}
+
+fn new_select_option(label: String, description: String) -> SelectOption {
+    SelectOption {
+        label: label,
+        description: if description.is_empty() { none } else { some(description) },
+    }
+}
+
+enum StepInput<T> {
+    Value(T),
+    Back,
+    Cancel,
+}
+
+fn read_line() -> Result<String, AidError> {
+    let line = sys.io.read_line()
+    if line.is_empty() {
+        // EOF / no input
+        return Err(new_error("No input received from the terminal. Run this command interactively."))
+    }
+    Ok(line)
+}
+
+// Prompt with a default value shown in brackets. An empty answer keeps it.
+fn prompt(label: String, fallback: String) -> Result<String, AidError> {
+    sys.io.print("  " + label + " [" + fallback + "]: ")
+    sys.io.write_stdout("") // flush (RECONCILE: stdout flush)
+    let answer = read_line()?
+    if answer.is_empty() { Ok(fallback) } else { Ok(answer) }
+}
+
+// Prompt with optional :back and :cancel navigation keywords for wizards.
+fn prompt_step(label: String, fallback: String, allow_back: Bool) -> Result<StepInput<String>, AidError> {
+    let hint = if allow_back { "Enter=keep, :back, :cancel" } else { "Enter=keep, :cancel" }
+    if is_screen_reader() {
+        sys.io.print(label + " (default: " + fallback + "; " + hint + "): ")
+    } else {
+        sys.io.print("  " + label + " [" + bold(fallback) + "] " + dim("(" + hint + ")" + ": "))
+    }
+    sys.io.write_stdout("")
+    let answer = read_line()?
+    match answer.to_ascii_lowercase().as_str() {
+        ":back" | "back" if allow_back => Ok(StepInput::Back),
+        ":cancel" | ":quit" | "cancel" => Ok(StepInput::Cancel),
+        "" => Ok(StepInput::Value(fallback)),
+        _ => Ok(StepInput::Value(answer)),
+    }
+}
+
+// Ask a yes/no question; anything other than y/yes is treated as no.
+fn confirm(message: String) -> Result<Bool, AidError> {
+    sys.io.print(message)
+    sys.io.write_stdout("")
+    let answer = read_line()?
+    Ok(matches!(answer.to_lowercase().as_str(), "y" | "yes"))
+}
+
+// Present a selection list. Returns none when cancelled (Esc / q).
+fn select(title: String, options: []SelectOption, default_index: Int, searchable: Bool) -> Result<Option<Int>, AidError> {
+    if options.is_empty() { return Ok(none) }
+    if !is_interactive() {
+        return Err(with_kind(ErrorKind::Cancelled,
+            "Interactive selection requires a terminal (or remove --no-interactive)."))
+    }
+    let start = default_index.min(options.len() - 1)
+    if !is_screen_reader() {
+        match sys.tty.enter_raw_mode() {
+            some guard => {
+                let result = select_raw(title, options, start, searchable)
+                drop_raw(guard)
+                return result
+            }
+            none => {}
+        }
+    }
+    select_numbered(title, options, start)
+}
+
+fn select_numbered(title: String, options: []SelectOption, default_index: Int) -> Result<Option<Int>, AidError> {
+    sys.io.println("\n  " + title)
+    let mut idx = 0
+    for opt in options {
+        let marker = if idx == default_index { " (default)" } else { "" }
+        match opt.description {
+            some desc => sys.io.println("  " + (idx + 1).to_string() + ") " + opt.label + " - " + desc + marker),
+            none => sys.io.println("  " + (idx + 1).to_string() + ") " + opt.label + marker),
+        }
+        idx += 1
+    }
+    loop {
+        sys.io.print("  Choose [1-" + options.len().to_string() + "] or q to cancel (default " +
+                     (default_index + 1).to_string() + "): ")
+        sys.io.write_stdout("")
+        let raw = read_line()?
+        if raw.is_empty() { return Ok(some(default_index)) }
+        if raw.to_ascii_lowercase() == "q" || raw.to_ascii_lowercase() == "quit" ||
+           raw.to_ascii_lowercase() == "cancel" {
+            return Ok(none)
+        }
+        match raw.parse_int() {
+            some num => {
+                if num >= 1 && num <= options.len() { return Ok(some(num - 1)) }
+            }
+            none => {}
+        }
+        sys.io.println("  Please enter a number between 1 and " + options.len().to_string() + ".")
+    }
+}
+
+fn filter_indices(options: []SelectOption, query: String) -> []Int {
+    let q = query.trim().to_ascii_lowercase()
+    if q.is_empty() { return (0..options.len()).collect() }
+    let mut out = []
+    let mut i = 0
+    for opt in options {
+        let label_match = opt.label.to_ascii_lowercase().contains(q)
+        let desc_match = match opt.description {
+            some d => d.to_ascii_lowercase().contains(q),
+            none => false,
+        }
+        if label_match || desc_match { out.push(i) }
+        i += 1
+    }
+    out
+}
+
+fn select_raw(title: String, options: []SelectOption, default_index: Int, searchable: Bool) -> Result<Option<Int>, AidError> {
+    let mut query = ""
+    let mut cursor = default_index
+    let mut drawn_lines = 0
+    let pointer = glyph("❯", ">")
+    let max_visible = 12
+    loop {
+        let filtered = filter_indices(options, query)
+        if filtered.is_empty() {
+            cursor = 0
+        } else if cursor >= filtered.len() {
+            cursor = filtered.len() - 1
+        }
+        let mut out = ""
+        if drawn_lines > 0 {
+            out = out + "\r\x1b[" + drawn_lines.to_string() + "A\x1b[J"
+        }
+        let help = if searchable { "↑/↓ move, type to filter, Enter select, Esc cancel" }
+                   else { "↑/↓ move, Enter select, Esc cancel" }
+        out = out + "  " + bold(title) + " " + dim("(" + help + ")") + "\n"
+        let mut lines = 1
+        if searchable {
+            out = out + "  " + dim("Filter:") + " " + query + "\n"
+            lines += 1
+        }
+        if filtered.is_empty() {
+            out = out + "    " + dim("(no matching entries)") + "\n"
+            lines += 1
+        } else {
+            let window_start = cursor - (max_visible / 2)
+            let window_end = (window_start + max_visible).min(filtered.len())
+            let mut pos = window_start
+            while pos < window_end {
+                let orig_idx = filtered[pos]
+                let opt = options[orig_idx]
+                let mark = if pos == cursor { pointer } else { " " }
+                let label = if pos == cursor { bold(opt.label) } else { opt.label }
+                match opt.description {
+                    some desc => { out = out + "  " + mark + " " + label + "  " + dim(desc) + "\n" }
+                    none => { out = out + "  " + mark + " " + label + "\n" }
+                }
+                lines += 1
+                pos += 1
+            }
+        }
+        sys.io.write_stderr(out)
+        drawn_lines = lines
+        match read_key() {
+            Key::Up => { if !filtered.is_empty() { cursor = if cursor == 0 { filtered.len() - 1 } else { cursor - 1 } } }
+            Key::Down => { if !filtered.is_empty() { cursor = (cursor + 1) % filtered.len() } }
+            Key::Char('k') if !searchable => { if !filtered.is_empty() { cursor = if cursor == 0 { filtered.len() - 1 } else { cursor - 1 } } }
+            Key::Char('j') if !searchable => { if !filtered.is_empty() { cursor = (cursor + 1) % filtered.len() } }
+            Key::Char('q') if !searchable => return Ok(none)
+            Key::Enter => { if let some orig = filtered.get(cursor) { return Ok(some(orig)) } }
+            Key::Backspace if searchable => { query.pop(); cursor = 0 }
+            Key::Char(ch) if searchable && !ch.is_control() => { query.push(ch); cursor = 0 }
+            Key::Esc | Key::CtrlC => return Ok(none)
+            _ => {}
+        }
+    }
+}
+
+enum Key {
+    Up, Down, Enter, Esc, Backspace, CtrlC, Char(Char), Other,
+}
+
+fn read_key() -> Key {
+    // RECONCILE: single-byte + escape-sequence read from stdin. Mirrors the Rust
+    // read_key() logic (Ctrl-C, CR/LF, BS/DEL, ESC [A/B for arrows). On platforms
+    // where byte-level stdin is unavailable, fall back to Enter.
+    let b = sys.io.read_byte().unwrap_or(27)
+    match b {
+        3 => Key::CtrlC,
+        13 | 10 => Key::Enter,
+        8 | 127 => Key::Backspace,
+        27 => {
+            if sys.io.stdin_has_pending_byte(40) {
+                let seq0 = sys.io.read_byte().unwrap_or(0)
+                if seq0 == '[' || seq0 == 'O' {
+                    let seq1 = sys.io.read_byte().unwrap_or(0)
+                    match seq1 {
+                        'A' => return Key::Up,
+                        'B' => return Key::Down,
+                        _ => return Key::Other,
+                    }
+                }
+            }
+            Key::Esc
+        }
+        _ if b < 128 => Key::Char(b as Char),
+        _ => Key::Other,
+    }
+}
+
+// Drop a raw-mode guard (restores the terminal). RECONCILE against sys.tty.
+fn drop_raw(guard: RawModeGuard) -> Unit {
+    sys.tty.restore_raw_mode(guard)
+}
+
+struct RawModeGuard {
+    handle: Any,
+}

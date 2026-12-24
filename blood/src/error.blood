@@ -1,0 +1,257 @@
+// error.blood — structured error type with human-friendly guidance, codes, docs.
+// Faithful port of rust/src/error.rs. Every AidError preserves the exact
+// user-visible `message` so scripting contracts stay intact.
+
+const DOCS_TROUBLESHOOTING_URL: String = "https://docs.ace-base.cc/cli/troubleshooting"
+
+enum ErrorKind {
+    General,
+    InvalidFileType,
+    InvalidJson,
+    InvalidTokenData,
+    SessionInvalid,
+    SessionExpired,
+    AuthRequired,
+    LockTimeout,
+    NetworkTimeout,
+    NetworkError,
+    ConfigInvalid,
+    ProjectNotLinked,
+    SdkError,
+    UpgradeError,
+    ChecksumMismatch,
+    Usage,
+    UnknownCommand,
+    NotFound,
+    Cancelled,
+}
+
+struct ErrorDetails {
+    code: String,
+    title: String,
+    message: String,
+    suggestion: Option<String>,
+    hint_command: Option<String>,
+    doc_url: String,
+}
+
+fn error_details_to_json(d: ErrorDetails) -> JsonValue {
+    json!({
+        "schema_version": 1,
+        "error": {
+            "code": d.code,
+            "title": d.title,
+            "message": d.message,
+            "suggestion": d.suggestion,
+            "hint_command": d.hint_command,
+            "doc_url": d.doc_url,
+        }
+    })
+}
+
+struct AidError {
+    message: String,
+    kind: ErrorKind,
+    silent: Bool,
+    code: Option<String>,
+    suggestion: Option<String>,
+    hint_command: Option<String>,
+    doc_slug: Option<String>,
+}
+
+fn new_error(message: String) -> AidError {
+    AidError {
+        message: message,
+        kind: ErrorKind::General,
+        silent: false,
+        code: none,
+        suggestion: none,
+        hint_command: none,
+        doc_slug: none,
+    }
+}
+
+fn with_kind(kind: ErrorKind, message: String) -> AidError {
+    let mut e = new_error(message)
+    e.kind = kind
+    e
+}
+
+fn with_code(mut self: AidError, code: String) -> AidError {
+    self.code = some(code)
+    self
+}
+
+fn with_suggestion(mut self: AidError, suggestion: String) -> AidError {
+    self.suggestion = some(suggestion)
+    self
+}
+
+fn with_hint(mut self: AidError, command: String) -> AidError {
+    self.hint_command = some(command)
+    self
+}
+
+fn with_doc_slug(mut self: AidError, slug: String) -> AidError {
+    self.doc_slug = some(slug)
+    self
+}
+
+// A failure whose details were already printed (e.g. `aid doctor`).
+fn silent_error() -> AidError {
+    let mut e = new_error("")
+    e.silent = true
+    e
+}
+
+fn message_of(e: AidError) -> String { e.message }
+fn kind_of(e: AidError) -> ErrorKind { e.kind }
+fn is_silent(e: AidError) -> Bool { e.silent }
+
+// Resolve a stable error code/title/suggestion/hint/doc anchor using explicit
+// fields first, pattern inference second.
+fn details(e: AidError) -> ErrorDetails {
+    let lower = e.message.to_ascii_lowercase()
+    let inferred = infer(e.kind, lower)
+    let code = e.code.unwrap_or(inferred.0)
+    let title = inferred.1
+    let suggestion = match e.suggestion {
+        some s => some(s),
+        none => inferred.2,
+    }
+    let hint = match e.hint_command {
+        some h => some(h),
+        none => inferred.3,
+    }
+    let slug = e.doc_slug.unwrap_or(inferred.4)
+    ErrorDetails {
+        code: code,
+        title: title,
+        message: e.message,
+        suggestion: suggestion,
+        hint_command: hint,
+        doc_url: DOCS_TROUBLESHOOTING_URL + "#" + slug,
+    }
+}
+
+fn infer(kind: ErrorKind, lower: String) -> (String, String, Option<String>, Option<String>, String) {
+    match kind {
+        ErrorKind::AuthRequired =>
+            ("AUTH_NOT_SIGNED_IN", "Authentication required",
+             some("Run `aid login` to sign in with your Ace ID account."),
+             some("aid doctor --check auth"), "authentication"),
+        ErrorKind::SessionExpired | ErrorKind::SessionInvalid =>
+            ("AUTH_SESSION_EXPIRED", "Authentication failed",
+             some("Run `aid login` to create a fresh session."),
+             some("aid doctor --check auth"), "authentication"),
+        ErrorKind::InvalidTokenData =>
+            ("AUTH_TOKEN_CORRUPT", "Invalid session file",
+             some("Run `aid logout && aid login` to recreate your local session."),
+             some("aid doctor --check auth"), "authentication"),
+        ErrorKind::InvalidFileType =>
+            ("FS_INVALID_FILE_TYPE", "Unsafe file type",
+             some("Replace the symlink or special file with a regular private file."),
+             some("aid doctor --check filesystem"), "filesystem"),
+        ErrorKind::InvalidJson =>
+            ("CFG_INVALID_JSON", "Malformed JSON file",
+             some("Inspect the JSON file for syntax errors or run `aid config validate`."),
+             some("aid doctor --check configuration,project"), "configuration"),
+        ErrorKind::LockTimeout =>
+            ("AUTH_LOCK_TIMEOUT", "Session lock busy",
+             some("Wait for the other `aid` command to finish, then retry."),
+             some("aid doctor --check auth"), "authentication"),
+        ErrorKind::NetworkTimeout =>
+            ("NET_TIMEOUT", "Request timed out",
+             some("Check network/proxy connectivity or raise `AIDC_REQUEST_TIMEOUT_MS`."),
+             some("aid network diagnose"), "network"),
+        ErrorKind::NetworkError =>
+            ("NET_REQUEST_FAILED", "Network request failed",
+             some("Verify connectivity, DNS, TLS, and proxy settings."),
+             some("aid network diagnose"), "network"),
+        ErrorKind::ConfigInvalid =>
+            ("CFG_INVALID", "Invalid configuration",
+             some("Review your `AIDC_*` variables or active profile settings."),
+             some("aid config validate"), "configuration"),
+        ErrorKind::ProjectNotLinked =>
+            ("PRJ_NOT_LINKED", "Project not linked",
+             some("Run `aid setup` or `aid link <app_id>` inside your project folder."),
+             some("aid doctor --check project"), "project"),
+        ErrorKind::SdkError =>
+            ("SDK_ERROR", "SDK operation failed",
+             some("Check `aid sdk status` or run `aid sdk repair`."),
+             some("aid doctor --check sdk"), "sdk"),
+        ErrorKind::ChecksumMismatch =>
+            ("UPG_CHECKSUM_MISMATCH", "Checksum verification failed",
+             some("Retry the download or inspect `SHA256SUMS` before installing."),
+             some("aid upgrade --check"), "rollback"),
+        ErrorKind::UpgradeError =>
+            ("UPG_FAILED", "Upgrade failed",
+             some("Run `aid upgrade --rollback` to restore a backup if one exists."),
+             some("aid doctor --check installation"), "rollback"),
+        ErrorKind::UnknownCommand =>
+            ("CLI_UNKNOWN_COMMAND", "Unknown command",
+             some("Run `aid --help`, `aid search <keyword>`, or `aid menu`."),
+             none, "commands"),
+        ErrorKind::Usage =>
+            ("CLI_USAGE", "Invalid arguments",
+             some("Pass `--help` to inspect usage and supported flags."),
+             none, "commands"),
+        ErrorKind::NotFound =>
+            ("RES_NOT_FOUND", "Resource not found",
+             some("Double-check the identifier or list available items."),
+             none, "general"),
+        ErrorKind::Cancelled =>
+            ("CLI_CANCELLED", "Operation cancelled", none, none, "general"),
+        ErrorKind::General => {
+            if lower.contains("not signed in") {
+                ("AUTH_NOT_SIGNED_IN", "Authentication required",
+                 some("Run `aid login` to sign in with your Ace ID account."),
+                 some("aid doctor --check auth"), "authentication")
+            } else if lower.contains("session is no longer valid") ||
+                      lower.contains("session has expired") ||
+                      lower.contains("another issuer") {
+                ("AUTH_SESSION_EXPIRED", "Authentication failed",
+                 some("Run `aid login` to sign in against the active issuer."),
+                 some("aid doctor --check auth"), "authentication")
+            } else if lower.contains("timed out") {
+                ("NET_TIMEOUT", "Request timed out",
+                 some("Check connectivity or increase `AIDC_REQUEST_TIMEOUT_MS`."),
+                 some("aid network diagnose"), "network")
+            } else if lower.contains("network request failed") {
+                ("NET_REQUEST_FAILED", "Network request failed",
+                 some("Verify DNS, TLS, and proxy configuration."),
+                 some("aid network diagnose"), "network")
+            } else if lower.contains("checksum mismatch") {
+                ("UPG_CHECKSUM_MISMATCH", "Checksum verification failed",
+                 some("Abort and retry from the official GitHub release."),
+                 some("aid upgrade --check"), "rollback")
+            } else if lower.contains("unknown command:") {
+                ("CLI_UNKNOWN_COMMAND", "Unknown command",
+                 some("Run `aid --help` or `aid search <keyword>`."), none, "commands")
+            } else if lower.contains("usage:") || lower.contains("unknown flag") {
+                ("CLI_USAGE", "Invalid arguments", none, none, "commands")
+            } else if lower.contains("aidc_") || lower.contains("unknown profile") {
+                ("CFG_INVALID", "Invalid configuration",
+                 some("Run `aid config validate` to inspect invalid settings."),
+                 some("aid config validate"), "configuration")
+            } else {
+                ("GENERAL_ERROR", "Command failed", none, none, "general")
+            }
+        }
+    }
+}
+
+// Result<T> alias for the CLI.
+type Result<T> = Either<T, AidError>
+
+fn bail(message: String) -> Result<Unit> {
+    Err(new_error(message))
+}
+
+fn to_io_error(e: String) -> AidError {
+    new_error(e)
+}
+
+fn to_json_error(e: String) -> AidError {
+    with_kind(ErrorKind::InvalidJson, e)
+}
