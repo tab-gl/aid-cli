@@ -96,7 +96,7 @@ jobs:
 
       - name: Install pinned toolchains
         run: |
-          pip install ziglang==0.14.1
+          pip install --break-system-packages ziglang==0.14.1
           rustup toolchain install 1.88.0 --profile minimal
           rustup default 1.88.0
           rustup target add ${{ matrix.rust_target }}
@@ -198,7 +198,7 @@ jobs:
           R2_ENDPOINT: ${{ secrets.AIDC_R2_ENDPOINT }}
         run: |
           set -euo pipefail
-          pip install --quiet awscli
+          pip install --quiet --break-system-packages awscli
           aws s3 sync release/ "s3://${{ vars.AIDC_R2_BUCKET }}/aid/" \
             --endpoint-url "$R2_ENDPOINT" --content-type application/octet-stream
           aws s3 sync apt/ "s3://${{ vars.AIDC_R2_BUCKET }}/aid/apt/" \

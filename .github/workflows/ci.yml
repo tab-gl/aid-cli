@@ -62,7 +62,7 @@ jobs:
 
       - name: cargo clippy (aid-core)
         working-directory: rust
-        run: cargo clippy -p aid-core -- -D warnings
+        run: cargo clippy -p aid-core --all-targets -- -D warnings
 
       - name: cargo test (aid-core)
         working-directory: rust
@@ -102,7 +102,7 @@ jobs:
 
       - name: Install pinned Zig
         run: |
-          pip install ziglang==0.14.1
+          pip install --break-system-packages ziglang==0.14.1
           python3 -m ziglang version | grep -qx "0.14.1"
           python3 -m ziglang version
 
@@ -181,7 +181,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import random, subprocess, sys
+          import os, random, subprocess, sys
           random.seed(20261224)
           binary = "./aid-native"
           alphabet = list("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_=./:;,&|<>\"'\\*?![]{}()#$%^~`+ \t") + \
@@ -229,7 +229,7 @@ jobs:
           workspaces: rust
 
       - name: Install pinned Zig
-        run: pip install ziglang==0.14.1
+        run: pip install --break-system-packages ziglang==0.14.1
 
       - name: Build Rust oracle binary
         working-directory: rust

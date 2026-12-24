@@ -86,7 +86,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install pinned toolchains
         run: |
-          pip install ziglang==0.14.1
+          pip install --break-system-packages ziglang==0.14.1
           rustup toolchain install 1.88.0 --profile minimal
           rustup default 1.88.0
           rustup target add ${{ matrix.rust_target }}
