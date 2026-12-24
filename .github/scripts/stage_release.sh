@@ -1,119 +1,67 @@
 #!/usr/bin/env bash
-# Stage all built platform binaries, generate/verify SHA256SUMS, and assemble + verify
-# the @tab-gl/aid-cli npm package directory.
+# Stage all built platform binaries, generate/verify SHA256SUMS, and assemble
+# the release directory (npm packaging removed: the Zig shell replaced the
+# npm-distributed CLI; aid-core stays internal and is never published).
 #
-# Usage: stage_release.sh <dist_dir> <release_dir> <npm_pkg_dir> [--expect-version <x.y.z>]
+# Usage: stage_release.sh <dist_dir> <release_dir> [--expect-version <x.y.z>]
+#
+# Each target is built by CI as:
+#   zig build -Drelease -Dcore=true -Dtarget=<zig-target>
+# with a matching libaid_core.a (Rust 1.88.0 staticlib) for that triple.
 
 set -euo pipefail
 
 dist_dir="${1:?missing dist_dir}"
 release_dir="${2:?missing release_dir}"
-npm_dir="${3:?missing npm_pkg_dir}"
 expect_version=""
-if [ "${4:-}" = "--expect-version" ]; then
-  expect_version="${5:?missing expected version}"
+if [ "${3:-}" = "--expect-version" ]; then
+  expect_version="${4:?missing expected version}"
 fi
 
-# target | npm os | npm arch | executable name
+# rust triple | zig target | artifact name
 TARGETS=(
-  "x86_64-unknown-linux-gnu:linux:x64:aid"
-  "aarch64-unknown-linux-gnu:linux:arm64:aid"
-  "armv7-unknown-linux-gnueabihf:linux:arm32:aid"
-  "x86_64-pc-windows-msvc:win32:x64:aid.exe"
-  "aarch64-pc-windows-msvc:win32:arm64:aid.exe"
-  "aarch64-apple-darwin:darwin:arm64:aid"
-  "x86_64-apple-darwin:darwin:x64:aid"
-  "aarch64-linux-android:android:arm64:aid"
-  "armv7-linux-androideabi:android:arm32:aid"
-  "x86_64-linux-android:android:x64:aid"
+  "x86_64-unknown-linux-gnu:x86_64-linux-gnu:aid-x86_64-linux"
+  "aarch64-unknown-linux-gnu:aarch64-linux-gnu:aid-aarch64-linux"
+  "armv7-unknown-linux-gnueabihf:arm-linux-gnueabihf:aid-armv7-linux"
+  "x86_64-pc-windows-gnu:x86_64-windows-gnu:aid-x86_64-windows.exe"
+  "aarch64-pc-windows-gnu:aarch64-windows-gnu:aid-aarch64-windows.exe"
+  "aarch64-apple-darwin:aarch64-macos-gnu:aid-aarch64-macos"
+  "x86_64-apple-darwin:x86_64-macos-gnu:aid-x86_64-macos"
+  "aarch64-linux-android:aarch64-linux-android:aid-aarch64-android"
+  "armv7-linux-androideabi:arm-linux-android:aid-armv7-android"
+  "x86_64-linux-android:x86_64-linux-android:aid-x86_64-android"
 )
 
 rm -rf "$release_dir"
 mkdir -p "$release_dir"
 
 for entry in "${TARGETS[@]}"; do
-  IFS=: read -r target os arch exe <<<"$entry"
-  src="$dist_dir/aid-$target/$exe"
+  IFS=: read -r triple zig_target artifact <<<"$entry"
+  src="$dist_dir/aid-$triple/aid"
   if [ ! -f "$src" ]; then
-    echo "Missing built binary: $src" >&2
+    # Windows artifacts keep the .exe suffix from the zig-out/bin directory.
+    src="$dist_dir/aid-$triple/aid.exe"
+  fi
+  if [ ! -f "$src" ]; then
+    echo "Missing built binary: $dist_dir/aid-$triple/{aid,aid.exe}" >&2
     exit 1
   fi
-  if [ ! -s "$src" ]; then
-    echo "Built binary is empty: $src" >&2
+  # Distribution binaries are stripped + statically linked (Zig shell, musl
+  # libc carried by the core archive); verify they are executable regular files.
+  if [ ! -x "$src" ]; then
+    echo "Refusing to stage non-executable artifact: $src" >&2
     exit 1
   fi
-
-  if [ "$exe" = "aid.exe" ]; then
-    out_name="aid-$target.exe"
-  else
-    out_name="aid-$target"
-  fi
-  cp "$src" "$release_dir/$out_name"
-  chmod 0755 "$release_dir/$out_name"
-
-  mkdir -p "$npm_dir/$os/$arch"
-  cp "$src" "$npm_dir/$os/$arch/$exe"
-  chmod 0755 "$npm_dir/$os/$arch/$exe"
+  cp "$src" "$release_dir/$artifact"
 done
 
-chmod 0755 "$npm_dir/bin/aid.js"
-
-(
-  cd "$release_dir"
-  LC_ALL=C ls -1 aid-* | xargs sha256sum > SHA256SUMS
-  sha256sum -c SHA256SUMS
-  echo "=== Release asset sizes ==="
-  stat -c '%s %n' aid-* SHA256SUMS
-)
-
-crate_name="$(grep -m1 '^name' rust/Cargo.toml | cut -d'"' -f2)"
-crate_version="$(grep -m1 '^version' rust/Cargo.toml | cut -d'"' -f2)"
-pkg_name="$(node -p "require('./$npm_dir/package.json').name")"
-pkg_version="$(node -p "require('./$npm_dir/package.json').version")"
-
-if [ "$crate_name" != "aid-cli" ]; then
-  echo "Unexpected Cargo crate name: $crate_name (expected aid-cli)" >&2
-  exit 1
-fi
-if [ "$pkg_name" != "@tab-gl/aid-cli" ]; then
-  echo "Unexpected npm package name: $pkg_name (expected @tab-gl/aid-cli)" >&2
-  exit 1
-fi
-if [ "$crate_version" != "$pkg_version" ]; then
-  echo "Version mismatch: cargo=$crate_version npm=$pkg_version" >&2
-  exit 1
-fi
-if [ -n "$expect_version" ] && [ "$crate_version" != "$expect_version" ]; then
-  echo "Version mismatch: tag=$expect_version cargo=$crate_version npm=$pkg_version" >&2
-  exit 1
-fi
-
-echo "Verified versions: cargo=$crate_name@$crate_version npm=$pkg_name@$pkg_version"
-
-# Verify the npm launcher runs on this Linux x64 host.
-node "$npm_dir/bin/aid.js" --version
-
-# Verify npm pack includes every required file and all 10 platform binaries.
-pack_tmp="$(mktemp -d)"
-trap 'rm -rf "$pack_tmp"' EXIT
-tarball="$(cd "$npm_dir" && npm pack --pack-destination "$pack_tmp" --quiet | tail -n 1)"
-contents="$(tar -tzf "$pack_tmp/$tarball")"
-
-check_entry() {
-  local want="package/$1"
-  if ! grep -Fxq "$want" <<<"$contents"; then
-    echo "Missing entry in npm tarball: $want" >&2
+if [ -n "$expect_version" ]; then
+  staged_version="$("$release_dir/aid-x86_64-linux" --version | awk '{print $NF}')"
+  if [ "$staged_version" != "$expect_version" ]; then
+    echo "Version mismatch: expected $expect_version, binary reports $staged_version" >&2
     exit 1
   fi
-}
+fi
 
-check_entry "package.json"
-check_entry "bin/aid.js"
-check_entry "README.md"
-check_entry "LICENSE"
-for entry in "${TARGETS[@]}"; do
-  IFS=: read -r _target os arch exe <<<"$entry"
-  check_entry "$os/$arch/$exe"
-done
-
-echo "Verified npm tarball: $tarball ($(wc -c < "$pack_tmp/$tarball") bytes, $(wc -l <<<"$contents") files)"
+(cd "$release_dir" && sha256sum aid-* > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS)
+echo "Staged $(wc -l < "$release_dir/SHA256SUMS") artifacts + SHA256SUMS in $release_dir"

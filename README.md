@@ -1,8 +1,43 @@
 # Ace ID CLI
 
 The Node.js v1 CLI (`ace-id` on npm) has been discontinued and its source removed.
+npm distribution and the crates.io `aid-cli` package were removed with it. The
+supported CLI is the static `aid` binary built from a Zig shell
+([`shell/`](shell)) plus a Rust core library ([`rust/crates/aid-core`](rust/crates/aid-core),
+internal-only, never published) exposed over a small C ABI.
 
-The supported CLI is the Rust v2 implementation in [`rust/`](rust/README.md), distributed as the `aid` binary (aliases `ace-id` and `aidc`), the `aid-cli` crate on crates.io, and the `@tab-gl/aid-cli` npm wrapper in [`npm/aid-cli/`](npm/aid-cli).
+## Install
+
+```sh
+# curl installer (public dist host, checksum-verified)
+curl -fsSL https://dist.tab-gl.dev/aid/install.sh | sh
+
+# apt (Debian/Ubuntu, amd64 + arm64 + armhf)
+echo "deb https://dist.tab-gl.dev/aid/apt stable main" | sudo tee /etc/apt/sources.list.d/aid.list
+
+# Termux
+pkg install aid
+
+# Homebrew (macOS + Linux)
+brew install tab-gl/tap/aid
+
+# Scoop (Windows)
+scoop install aid
+```
+
+Direct binaries for 10 targets (Linux x64/arm64/armv7, Windows x64/arm64,
+macOS arm64/x64, Android Termux arm64/armv7/x64) and their `SHA256SUMS` are
+attached to every GitHub release and mirrored to the public dist host. The
+repository is private; all install channels download **without auth**.
+
+## Building from source
+
+Pinned toolchains: **Zig 0.14.1** (shell) and **Rust 1.88.0** (core).
+
+```sh
+(cd rust && cargo build -p aid-core --release)   # libaid_core.a
+(cd shell && zig build -Drelease -Dcore=true)    # static aid binary
+```
 
 The Rust CLI release history is documented in [CHANGELOG.md](CHANGELOG.md). Previous Node.js v1 releases are documented separately in [CHANGELOG-v1.md](CHANGELOG-v1.md).
 
