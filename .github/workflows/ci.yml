@@ -66,7 +66,17 @@ jobs:
 
       - name: cargo clippy (aid-core)
         working-directory: rust
-        run: cargo clippy -p aid-core --all-targets -- -D warnings
+        run: |
+          set -o pipefail
+          cargo clippy -p aid-core --all-targets -- -D warnings 2>&1 | tee clippy-output.txt
+
+      - name: Upload clippy output (for remote triage)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clippy-output
+          path: rust/clippy-output.txt
+          retention-days: 3
 
       - name: cargo test (aid-core)
         working-directory: rust
