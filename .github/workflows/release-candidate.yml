@@ -1,9 +1,8 @@
 name: Release Candidate
 
-# Publishes vX.Y.Z-rc.N tags as:
-# - GitHub prerelease (all 10 platform binaries + SHA256SUMS, private repo)
-# - mirrored to the PUBLIC dist host (public releases repo, optionally R2)
-# - the same install channels as stable, pointed at the prerelease assets
+# Publishes vX.Y.Z-rc.N tags as a GitHub prerelease with all 10 platform
+# binaries + SHA256SUMS. Prereleases are not pushed to the download channels:
+# release-distribution.yml only runs on stable vX.Y.Z tags.
 # npm and crates.io publication were removed (npm deleted; aid-core is
 # internal-only and never published).
 
@@ -135,35 +134,3 @@ jobs:
             Ace ID CLI prerelease `${{ github.ref_name }}` — static binaries for 10 targets with `SHA256SUMS`.
 
             Verify downloads with `sha256sum -c SHA256SUMS --ignore-missing`.
-
-  publish-public-dist:
-    name: mirror prerelease to public dist host
-    needs: [verify-tag, publish-github]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: aid-*
-          path: dist
-          merge-multiple: true
-      - name: Stage assets + installer
-        run: |
-          bash .github/scripts/stage_release.sh dist release --expect-version "${{ needs.verify-tag.outputs.version }}"
-          cp scripts/install.sh release/install.sh
-      - name: Mirror to public releases repo
-        env:
-          DIST_TOKEN: ${{ secrets.AIDC_DIST_TOKEN }}
-          DIST_REPO: ${{ vars.AIDC_DIST_REPO || 'tab-gl/aidc-dist' }}
-        run: |
-          set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" \
-            --repo "$DIST_REPO" \
-            --prerelease \
-            --title "Ace ID CLI $GITHUB_REF_NAME" \
-            --notes "Prerelease $GITHUB_REF_NAME." \
-            release/aid-* release/SHA256SUMS release/install.sh \
-            2>/dev/null || {
-              gh release upload "$GITHUB_REF_NAME" \
-                release/aid-* release/SHA256SUMS release/install.sh --clobber -R "$DIST_REPO"
-            }

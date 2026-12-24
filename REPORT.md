@@ -88,15 +88,13 @@ measure the shipping config (`-Dcpu=baseline`).
 ## Distribution (npm removed)
 
 - `npm/` deleted (`git rm`); npm/crates.io publication removed from workflows.
-- `scripts/install.sh` — curl installer, SHA-256 verified, no-auth download
-  (public host: `AIDC_DIST_BASE` or public mirror repo `releases/latest`).
-- `scripts/build_deb_packages.sh` — .deb (amd64/arm64/armhf) + apt `dists/`
-  tree for any static HTTPS host.
-- `scripts/build_termux_pkg.sh` — Termux-prefix .deb packages.
-- Homebrew tap + Scoop bucket bumps via `.github/scripts/bump_channels.py`.
-- Release workflows stage 10 platform binaries + `SHA256SUMS`, publish GitHub
-  release, mirror to the **public** dist host (releases repo and/or Cloudflare
-  R2) — the source repo stays private, every channel downloads without auth.
+- Publishing lives in `release-distribution.yml` (from `master`): it downloads
+  the GitHub release assets, uploads them to R2 (`dl.ace-base.cc/aid/…`), builds
+  and GPG-signs the apt repo, and bumps the Homebrew tap and Scoop bucket.
+- `release-stable.yml` / `release-candidate.yml` only build the 10 platform
+  binaries + `SHA256SUMS` and create the GitHub release / prerelease. The
+  duplicate mirror jobs (public releases repo, apt branch, brew/scoop bump) and
+  their scripts were dropped when `master` gained `release-distribution.yml`.
 
 ## TUI/UX pass
 
@@ -112,8 +110,9 @@ cols, colour on/off, Unicode/`--ascii`, `--json`, zero-escape assertions).
    host with cargo (the CI `parity` job does all three automatically).
 2. ~~Real core size risk~~ RESOLVED: measured 3,018,328 bytes (2.88 MiB) with
    the real rustls+ring core in CI; size gate set to 4 MiB by owner decision.
-3. Public dist host DNS (`dist.tab-gl.dev` / mirror repo) must be provisioned
-   by the owner (`AIDC_DIST_TOKEN`, optional R2 secrets/vars).
+3. Download-channel secrets must be set on the repo for `release-distribution.yml`
+   (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `GPG_PRIVATE_KEY`,
+   `GPG_PASSPHRASE`, `DIST_TOKEN`) — see [RELEASE.md](RELEASE.md).
 
 ## Next steps
 
@@ -121,10 +120,10 @@ cols, colour on/off, Unicode/`--ascii`, `--json`, zero-escape assertions).
    Rust-vs-Zig run and real-core budget gates with no further changes.
 2. Triage any byte-diffs the real oracle surfaces (expected to be minor;
    corpus fixtures already cover the offline surface).
-3. Provision the public dist host + secrets; follow
-   [RELEASE.md](RELEASE.md) to cut `v2.1.0-rc.1` (order: parity+FFI CI
-   green → binaries+checksums verified → mirror provisioned → GitHub
-   prerelease → channels connected → stable `v2.1.0` after validation).
+3. Set the download-channel secrets; follow [RELEASE.md](RELEASE.md) to cut
+   `v2.1.0-rc.1` (order: parity+FFI CI green → binaries+checksums verified →
+   GitHub prerelease → validation → stable `v2.1.0`, which publishes to R2,
+   apt, brew and scoop through `release-distribution.yml`).
 4. `rust/` stays in the repository as the reference implementation and
    parity oracle (see [rust/README.md](rust/README.md)); the Rust *binary*
    crate is deprecated only after parity green + migration complete, and

@@ -9,26 +9,20 @@ internal-only, never published) exposed over a small C ABI.
 ## Install
 
 ```sh
-# curl installer (public dist host, checksum-verified)
-curl -fsSL https://dist.tab-gl.dev/aid/install.sh | sh
-
-# apt (Debian/Ubuntu, amd64 + arm64 + armhf)
-echo "deb https://dist.tab-gl.dev/aid/apt stable main" | sudo tee /etc/apt/sources.list.d/aid.list
-
-# Termux
-pkg install aid
-
-# Homebrew (macOS + Linux)
-brew install tab-gl/tap/aid
-
-# Scoop (Windows)
-scoop install aid
+curl -fsSL https://dl.ace-base.cc/aid/install.sh | sh
 ```
+
+| Channel | Command |
+| --- | --- |
+| curl | `curl -fsSL https://dl.ace-base.cc/aid/install.sh \| sh` |
+| apt (Debian/Ubuntu) | `deb [signed-by=/etc/apt/keyrings/ace-base.gpg] https://dl.ace-base.cc/apt stable main` → `sudo apt install aid` |
+| Termux | `pkg install aid` |
+| Homebrew | `brew install tab-gl/tap/aid` |
+| Scoop | `scoop bucket add tab-gl https://github.com/tab-gl/scoop-bucket; scoop install aid` |
 
 Direct binaries for 10 targets (Linux x64/arm64/armv7, Windows x64/arm64,
 macOS arm64/x64, Android Termux arm64/armv7/x64) and their `SHA256SUMS` are
-attached to every GitHub release and mirrored to the public dist host. The
-repository is private; all install channels download **without auth**.
+attached to every GitHub release and served from `https://dl.ace-base.cc/aid/v<version>/`.
 
 ## Building from source
 

@@ -3,17 +3,13 @@ name: Release Stable
 # Publishes stable vX.Y.Z tags (strictly excluding any prerelease suffix):
 # 1. Gates on CI (two pinned toolchains + budgets + parity harness).
 # 2. Builds all 10 platform binaries (Zig shell + Rust core staticlib).
-# 3. GitHub release (private repo) + SHA256SUMS.
-# 4. Mirrors artifacts to the PUBLIC dist host (public releases repo, and
-#    optionally Cloudflare R2 when configured) — the repo itself stays private,
-#    so every install channel must download without auth:
-#      * curl installer  (install.sh, downloads from the public host)
-#      * apt repo        (.deb + dists/ tree published to the public host)
-#      * Termux pkg      (.deb for Termux prefix)
-#      * Homebrew tap    (tab-gl/homebrew-tap Formula bump)
-#      * Scoop bucket    (tab-gl/scoop-bucket manifest bump)
-# npm and crates.io publication were removed: the CLI ships as static binaries
-# and aid-core remains internal (never published).
+# 3. GitHub release + SHA256SUMS.
+#
+# Publishing to the download channels (R2 at dl.ace-base.cc, apt repo,
+# Homebrew tap, Scoop bucket) is done by release-distribution.yml, which runs
+# on the same stable tag and reads the assets from the GitHub release this
+# workflow creates. npm and crates.io publication were removed: the CLI ships
+# as static binaries and aid-core remains internal (never published).
 
 on:
   push:
@@ -148,133 +144,10 @@ jobs:
           body: |
             Ace ID CLI `${{ github.ref_name }}` — static binaries for 10 targets with `SHA256SUMS`.
 
-            - **curl installer:** `curl -fsSL ${{ vars.AIDC_DIST_BASE || 'https://dist.tab-gl.dev/aid' }}/install.sh | sh`
-            - **apt:** see the repository docs (deb + apt tree published to the public host)
-            - **Termux:** `pkg install aid` (Termux package repo)
+            - **curl installer:** `curl -fsSL https://dl.ace-base.cc/aid/install.sh | sh`
+            - **apt:** `deb [signed-by=/etc/apt/keyrings/ace-base.gpg] https://dl.ace-base.cc/apt stable main`
+            - **Termux:** `pkg install aid`
             - **Homebrew:** `brew install tab-gl/tap/aid`
-            - **Scoop:** `scoop install aid`
+            - **Scoop:** `scoop add tab-gl https://github.com/tab-gl/scoop-bucket; scoop install aid`
 
             Verify downloads with `sha256sum -c SHA256SUMS --ignore-missing`.
-
-  publish-public-dist:
-    name: mirror release to public dist host
-    needs: [verify-tag, publish-github]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: aid-*
-          path: dist
-          merge-multiple: true
-      - name: Stage assets
-        run: bash .github/scripts/stage_release.sh dist release --expect-version "${{ needs.verify-tag.outputs.version }}"
-      - name: Prepare installer + packages
-        run: |
-          cp scripts/install.sh release/install.sh
-          bash scripts/build_deb_packages.sh release "${{ needs.verify-tag.outputs.version }}" apt
-          bash scripts/build_termux_pkg.sh release "${{ needs.verify-tag.outputs.version }}" termux
-      - name: Mirror to public releases repo (no-auth downloads)
-        env:
-          DIST_TOKEN: ${{ secrets.AIDC_DIST_TOKEN }}
-          DIST_REPO: ${{ vars.AIDC_DIST_REPO || 'tab-gl/aidc-dist' }}
-        run: |
-          set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" \
-            --repo "$DIST_REPO" \
-            --title "Ace ID CLI $GITHUB_REF_NAME" \
-            --notes "Stable release $GITHUB_REF_NAME. Install: curl -fsSL <dist-base>/install.sh | sh" \
-            release/aid-* release/SHA256SUMS release/install.sh \
-            apt/pool/*.deb apt/dists -R 2>/dev/null || {
-              gh release upload "$GITHUB_REF_NAME" \
-                release/aid-* release/SHA256SUMS release/install.sh \
-                apt/pool/*.deb apt/dists --clobber -R "$DIST_REPO"
-            }
-      - name: Optional — sync to Cloudflare R2
-        if: vars.AIDC_R2_BUCKET != ''
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.AIDC_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AIDC_R2_SECRET_ACCESS_KEY }}
-          R2_ENDPOINT: ${{ secrets.AIDC_R2_ENDPOINT }}
-        run: |
-          set -euo pipefail
-          pip install --quiet --break-system-packages awscli
-          aws s3 sync release/ "s3://${{ vars.AIDC_R2_BUCKET }}/aid/" \
-            --endpoint-url "$R2_ENDPOINT" --content-type application/octet-stream
-          aws s3 sync apt/ "s3://${{ vars.AIDC_R2_BUCKET }}/aid/apt/" \
-            --endpoint-url "$R2_ENDPOINT"
-
-  publish-apt:
-    name: publish apt repo metadata to public host
-    needs: [verify-tag, publish-github]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: aid-*
-          path: dist
-          merge-multiple: true
-      - name: Build .deb packages + apt tree
-        run: |
-          bash .github/scripts/stage_release.sh dist release --expect-version "${{ needs.verify-tag.outputs.version }}"
-          bash scripts/build_deb_packages.sh release "${{ needs.verify-tag.outputs.version }}" apt
-      - name: Mirror apt tree to public repo (Pages-servable)
-        env:
-          DIST_TOKEN: ${{ secrets.AIDC_DIST_TOKEN }}
-          DIST_REPO: ${{ vars.AIDC_DIST_REPO || 'tab-gl/aidc-dist' }}
-        run: |
-          set -euo pipefail
-          gh release upload "$GITHUB_REF_NAME" apt/pool/*.deb --clobber -R "$DIST_REPO" || true
-          # The apt tree must be served at a STABLE URL (not per-release) for
-          # sources.list entries; push it to the public repo's `apt` branch.
-          work=$(mktemp -d)
-          cd "$work"
-          git init -q
-          git config user.email "apt-bot@tab-gl.dev"
-          git config user.name "apt-bot"
-          git remote add origin "https://x-access-token:${DIST_TOKEN}@github.com/${DIST_REPO}.git"
-          git fetch -q origin apt || true
-          git checkout -q -B apt origin/apt 2>/dev/null || git checkout -q -B apt
-          mkdir -p apt
-          cp -r "$OLDPWD/apt/." apt/
-          git add -A
-          git commit -qm "apt tree $GITHUB_REF_NAME" || echo "no changes"
-          git push -q origin apt
-
-  publish-brew-scoop:
-    name: bump Homebrew tap + Scoop bucket
-    needs: [verify-tag, publish-github]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: aid-*
-          path: dist
-          merge-multiple: true
-      - name: Stage assets
-        run: bash .github/scripts/stage_release.sh dist release --expect-version "${{ needs.verify-tag.outputs.version }}"
-      - name: Bump tap + bucket
-        env:
-          DIST_TOKEN: ${{ secrets.AIDC_DIST_TOKEN }}
-          DIST_REPO: ${{ vars.AIDC_DIST_REPO || 'tab-gl/aidc-dist' }}
-          TAP_REPO: ${{ vars.AIDC_TAP_REPO || 'tab-gl/homebrew-tap' }}
-          BUCKET_REPO: ${{ vars.AIDC_SCOOP_REPO || 'tab-gl/scoop-bucket' }}
-        run: |
-          set -euo pipefail
-          version="${{ needs.verify-tag.outputs.version }}"
-          base="${{ vars.AIDC_DIST_BASE || format('https://github.com/{0}/releases/latest/download', vars.AIDC_DIST_REPO || 'tab-gl/aidc-dist') }}"
-          sha_linux_x64=$(grep ' aid-x86_64-linux$' release/SHA256SUMS | awk '{print $1}')
-          sha_linux_arm64=$(grep ' aid-aarch64-linux$' release/SHA256SUMS | awk '{print $1}')
-          sha_macos_arm64=$(grep ' aid-aarch64-macos$' release/SHA256SUMS | awk '{print $1}')
-          sha_macos_x64=$(grep ' aid-x86_64-macos$' release/SHA256SUMS | awk '{print $1}')
-          sha_win_x64=$(grep ' aid-x86_64-windows.exe$' release/SHA256SUMS | awk '{print $1}')
-          python3 .github/scripts/bump_channels.py \
-            --version "$version" \
-            --base "$base" \
-            --sha-linux-x64 "$sha_linux_x64" --sha-linux-arm64 "$sha_linux_arm64" \
-            --sha-macos-arm64 "$sha_macos_arm64" --sha-macos-x64 "$sha_macos_x64" \
-            --sha-win-x64 "$sha_win_x64" \
-            --tap-repo "$TAP_REPO" --bucket-repo "$BUCKET_REPO" \
-            --token "$DIST_TOKEN" --tag "$GITHUB_REF_NAME"

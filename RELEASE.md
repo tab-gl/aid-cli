@@ -2,23 +2,36 @@
 
 **Principle: one official release source, multiple installation methods.**
 GitHub Releases on this repository is the single source of truth for what
-ships. Every other channel (curl installer, apt, Termux, Homebrew, Scoop,
-R2 mirror) serves the **same assets, same version, same SHA256SUMS** from the
-same release run — a channel is never bumped alone, and versions never differ
+ships. Every other channel (curl installer, apt, Termux, Homebrew, Scoop)
+serves the **same assets, same version, same SHA256SUMS** from the same
+release run — a channel is never bumped alone, and versions never differ
 across package managers.
 
 `rust/` is the reference implementation and parity oracle — see
 [rust/README.md](rust/README.md). It is never released or packaged.
 
+Two workflows split the work:
+
+| Workflow | Trigger | Does |
+|---|---|---|
+| `release-stable.yml` | stable tag `vX.Y.Z` | CI gates → build 10 platform binaries → GitHub release + `SHA256SUMS` |
+| `release-distribution.yml` | same stable tag (or manual dispatch with a `tag` input) | downloads the release assets → R2 (`dl.ace-base.cc`) → apt repo → Homebrew tap → Scoop bucket |
+| `release-candidate.yml` | `vX.Y.Z-rc.N` | CI gates → build → GitHub **prerelease** only; no channel is touched |
+
 ## Prerequisites (provision once, owner-side)
 
-| Item | Purpose |
+Repository secrets on `tab-gl/aid-cli`:
+
+| Secret | Purpose |
 |---|---|
-| Public mirror repo `tab-gl/aidc-dist` (or rename via `AIDC_DIST_REPO`) | Public, no-auth downloads of release assets + the `apt` branch |
-| `AIDC_DIST_TOKEN` secret | Fine-grained PAT with `contents:write` on the mirror repo (release create/upload, apt branch push, tap/bucket bumps) |
-| `AIDC_TAP_REPO` / `AIDC_SCOOP_REPO` vars (default `tab-gl/homebrew-tap` / `tab-gl/scoop-bucket`) | Where `bump_channels.py` pushes the formula/manifest |
-| Optional: `AIDC_R2_BUCKET` var + `AIDC_R2_ACCESS_KEY_ID` / `AIDC_R2_SECRET_ACCESS_KEY` / `AIDC_R2_ENDPOINT` secrets | Cloudflare R2 mirror sync (in addition to the mirror repo) |
-| Optional: `AIDC_DIST_BASE` var | Public base URL advertised in release notes / `install.sh` default (e.g. the R2 domain); otherwise the mirror repo's `releases/latest/download` is used |
+| `CLOUDFLARE_API_TOKEN` | R2 write on the `ace` bucket (Account → Workers R2 Storage: Edit) |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account id |
+| `GPG_PRIVATE_KEY` | armored private key that signs the apt repo (`InRelease`, `ace-base.gpg`) |
+| `GPG_PASSPHRASE` | passphrase for that key |
+| `DIST_TOKEN` | fine-grained PAT with `contents:write` on `tab-gl/homebrew-tap` and `tab-gl/scoop-bucket` |
+
+Download host: `https://dl.ace-base.cc/aid/` (R2 bucket `ace`, keys `ace/aid/…`
+and `ace/apt/…`).
 
 ## Release order
 
@@ -41,9 +54,9 @@ Done when: the whole CI run is green on the commit the tag will point to.
 
 ### 2. Verify all platform binaries and checksums
 
-The release workflows build the 10-target matrix
+`release-stable.yml` builds the 10-target matrix
 (x86_64/aarch64/armv7 × linux/windows/macos/android triples; Zig shell +
-per-triple `libaid_core.a`) and run `.github/scripts/stage_release.sh`,
+per-triple `libaid_core.a`) and runs `.github/scripts/stage_release.sh`,
 which refuses to stage missing or non-executable artifacts and enforces
 `--expect-version` against the tag. `SHA256SUMS` is generated over the staged
 binaries.
@@ -51,23 +64,11 @@ binaries.
 Done when: the `build-platforms` job matrix is green and the staged release
 contains 10 binaries + `SHA256SUMS`.
 
-### 3. Provision the download mirror
+### 3. Publish GitHub Release `v2.1.0-rc.1`
 
-Before the first release: create the public mirror repo, set the secrets/vars
-above, and (optionally) point `dist.tab-gl.dev` at the R2 bucket. The mirror
-must serve `install.sh`, `aid-*`, and `SHA256SUMS` **without auth** — test
-with a clean environment:
-
-```sh
-curl -fsSL "$AIDC_DIST_BASE/SHA256SUMS" | head -1
-```
-
-### 4. Publish GitHub Release `v2.1.0-rc.1`
-
-Tag and push; `release-candidate.yml` runs CI + the platform matrix,
-publishes the GitHub **prerelease** (binaries + `SHA256SUMS`), and mirrors
-the same assets to the public host. Prereleases do **not** touch
-brew/scoop/apt — package-manager channels serve stable only.
+Tag and push; `release-candidate.yml` runs CI + the platform matrix and
+publishes the GitHub **prerelease** (binaries + `SHA256SUMS`). Prereleases do
+**not** touch brew/scoop/apt — package-manager channels serve stable only.
 
 Verify before validation begins:
 
@@ -76,51 +77,50 @@ gh release view v2.1.0-rc.1 --json assets --jq '.assets[].name'   # 11 assets
 sha256sum -c <(gh release download v2.1.0-rc.1 -p SHA256SUMS -O -) --ignore-missing
 ```
 
-### 5. Connect the package-manager distribution channels
+### 4. After validation, publish `v2.1.0`
 
-Validate the RC by installing the binary on each platform from the mirror,
-then make sure the channel plumbing is in place (create the tap/bucket
-repos, the `apt` branch exists with a `dists/` tree, formula/manifests
-pointing at the latest stable base URL). The channels stay **connected but
-empty of versions** until step 6 — they begin serving `aid` when the stable
-release bumps them.
+Tag `v2.1.0`. `release-stable.yml` builds the matrix and creates the GitHub
+release; `release-distribution.yml` then starts on the same tag and, from that
+release's assets:
 
-### 6. After validation, publish `v2.1.0`
+- uploads the binaries, `SHA256SUMS`, `install.sh` and `latest` to R2 under
+  `ace/aid/` (served at `https://dl.ace-base.cc/aid/`)
+- builds the apt repo, signs it with `GPG_PRIVATE_KEY`, uploads it to
+  `ace/apt/`
+- bumps `tab-gl/homebrew-tap` (`Formula/aid.rb`) and `tab-gl/scoop-bucket`
+  (`bucket/aid.json`) through `.github/scripts/update_distribution.py`
+- smoke-tests `curl -fsSL https://dl.ace-base.cc/aid/install.sh | sh`
 
-Tag `v2.1.0`; `release-stable.yml` repeats steps 1–4 (stable release) and in
-the **same run** bumps every channel from the same `SHA256SUMS`:
+To backfill a release that was created before the workflow existed, dispatch
+it by hand:
 
-- Homebrew tap (`bump_channels.py` → `Formula/aid.rb`, 4 platform shas)
-- Scoop bucket (`bucket/aid.json`, windows sha)
-- apt repo (`build_deb_packages.sh` → `.deb`s + `dists/` tree → mirror `apt` branch)
-- Termux packages (`build_termux_pkg.sh` → `.deb`s attached to the release)
-- `install.sh` + all binaries + `SHA256SUMS` on the public mirror / R2
-
-Because every artifact in that run comes from one `stage_release.sh` staging
-and one `SHA256SUMS`, all channels serve the same version by construction.
+```sh
+gh workflow run release-distribution.yml -f tag=v2.1.0
+```
 
 Verify after the stable run:
 
 ```sh
+curl -fsSL https://dl.ace-base.cc/aid/v2.1.0/SHA256SUMS
+curl -fsSL https://dl.ace-base.cc/aid/install.sh | sh && aid --version
 brew install tab-gl/tap/aid && aid --version        # 2.1.0
 scoop install aid && aid --version                  # 2.1.0
 # apt:
-echo "deb $AIDC_DIST_BASE/apt stable main" | sudo tee /etc/apt/sources.list.d/aid.list
+echo "deb [signed-by=/etc/apt/keyrings/ace-base.gpg] https://dl.ace-base.cc/apt stable main" | sudo tee /etc/apt/sources.list.d/aid.list
 sudo apt update && sudo apt install aid && aid --version
 # Termux:
 pkg install aid && aid --version
-# curl installer (Termux/macOS/Linux):
-curl -fsSL "$AIDC_DIST_BASE/install.sh" | sh && aid --version
 ```
 
 ## Version-drift rules
 
-1. Channels are bumped **only** by the `release-stable.yml` run for the tag
-   being released — never by hand.
+1. Channels are bumped **only** by the `release-distribution.yml` run for the
+   tag being released — never by hand.
 2. `stage_release.sh --expect-version` blocks staging binaries whose
    `--version` doesn't match the tag; `verify-tag` blocks mismatched tags
    vs `Cargo.toml` (the crate version stays the single version constant).
 3. Hotfixes are new tags (`v2.1.1`), never in-place channel edits.
-4. If a channel bump fails midway, re-run the `release-stable.yml` job —
-   `bump_channels.py` and the apt branch push are idempotent
-   (`--clobber`, "no changes" commits).
+4. If a channel bump fails midway, re-run `release-distribution.yml` for the
+   same tag — every upload overwrites the same keys, and
+   `update_distribution.py` leaves the tap/bucket untouched when the entry is
+   already current.
