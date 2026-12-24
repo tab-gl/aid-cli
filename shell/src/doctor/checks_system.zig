@@ -513,20 +513,22 @@ pub fn checkFilesystem(ctx: *const DoctorContext) CheckList {
     results.append(checkProjectConfigPerms(std.fmt.allocPrint(alloc(), "{s}/{s}", .{ ctx.cwd, project_config.CONFIG_FILE }) catch project_config.CONFIG_FILE)) catch {};
 
     const tmp = tempDir();
-    const tmp_check = if (isDir(tmp))
-        CheckResult.pass(
+    const tmp_check = if (isDir(tmp)) blk: {
+        var c = CheckResult.pass(
             "filesystem.temp_dir",
             "filesystem",
             "System temporary directory",
             std.fmt.allocPrint(alloc(), "Accessible at {s}.", .{tmp}) catch "Temporary directory accessible.",
-        )
-    else
-        CheckResult.warning(
-            "filesystem.temp_dir",
-            "filesystem",
-            "System temporary directory",
-            std.fmt.allocPrint(alloc(), "Temporary directory {s} is not available.", .{tmp}) catch "Temporary directory not available.",
         );
+        // Rust parity: only the pass branch carries evidence.
+        c.putEvidence("path", .{ .string = tmp });
+        break :blk c;
+    } else CheckResult.warning(
+        "filesystem.temp_dir",
+        "filesystem",
+        "System temporary directory",
+        std.fmt.allocPrint(alloc(), "Temporary directory {s} is not available.", .{tmp}) catch "Temporary directory not available.",
+    );
     results.append(tmp_check) catch {};
 
     return results;
