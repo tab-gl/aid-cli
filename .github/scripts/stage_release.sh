@@ -19,17 +19,20 @@ if [ "${3:-}" = "--expect-version" ]; then
 fi
 
 # rust triple | zig target | artifact name
+# Release asset names are the published rust triples: they are what install.sh,
+# release-distribution.yml (R2 / apt / brew / scoop) and docs/installation.md
+# expect, and they match the v2.1.0 release assets.
 TARGETS=(
-  "x86_64-unknown-linux-gnu:x86_64-linux-gnu:aid-x86_64-linux"
-  "aarch64-unknown-linux-gnu:aarch64-linux-gnu:aid-aarch64-linux"
-  "armv7-unknown-linux-gnueabihf:arm-linux-gnueabihf:aid-armv7-linux"
-  "x86_64-pc-windows-gnu:x86_64-windows-gnu:aid-x86_64-windows.exe"
-  "aarch64-pc-windows-gnu:aarch64-windows-gnu:aid-aarch64-windows.exe"
-  "aarch64-apple-darwin:aarch64-macos-gnu:aid-aarch64-macos"
-  "x86_64-apple-darwin:x86_64-macos-gnu:aid-x86_64-macos"
-  "aarch64-linux-android:aarch64-linux-android:aid-aarch64-android"
-  "armv7-linux-androideabi:arm-linux-android:aid-armv7-android"
-  "x86_64-linux-android:x86_64-linux-android:aid-x86_64-android"
+  "x86_64-unknown-linux-gnu:x86_64-linux-gnu:aid-x86_64-unknown-linux-gnu"
+  "aarch64-unknown-linux-gnu:aarch64-linux-gnu:aid-aarch64-unknown-linux-gnu"
+  "armv7-unknown-linux-gnueabihf:arm-linux-gnueabihf:aid-armv7-unknown-linux-gnueabihf"
+  "x86_64-pc-windows-gnu:x86_64-windows-gnu:aid-x86_64-pc-windows-msvc.exe"
+  "aarch64-pc-windows-gnu:aarch64-windows-gnu:aid-aarch64-pc-windows-msvc.exe"
+  "aarch64-apple-darwin:aarch64-macos-gnu:aid-aarch64-apple-darwin"
+  "x86_64-apple-darwin:x86_64-macos-gnu:aid-x86_64-apple-darwin"
+  "aarch64-linux-android:aarch64-linux-android:aid-aarch64-linux-android"
+  "armv7-linux-androideabi:arm-linux-android:aid-armv7-linux-androideabi"
+  "x86_64-linux-android:x86_64-linux-android:aid-x86_64-linux-android"
 )
 
 rm -rf "$release_dir"
@@ -56,7 +59,7 @@ for entry in "${TARGETS[@]}"; do
 done
 
 if [ -n "$expect_version" ]; then
-  staged_version="$("$release_dir/aid-x86_64-linux" --version | awk '{print $NF}')"
+  staged_version="$("$release_dir/aid-x86_64-unknown-linux-gnu" --version | awk '{print $NF}')"
   if [ "$staged_version" != "$expect_version" ]; then
     echo "Version mismatch: expected $expect_version, binary reports $staged_version" >&2
     exit 1
