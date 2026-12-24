@@ -31,7 +31,7 @@ pub const VERSION = dispatch.VERSION;
 /// Canonical diagnostic categories in engine order (doctor::Category::ALL).
 pub const CATEGORY_NAMES = [_][]const u8{
     "environment", "installation", "auth", "network", "project",
-    "sdk",         "filesystem",   "config", "updates",
+    "sdk",         "filesystem",   "configuration", "updates",
 };
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -233,8 +233,9 @@ pub const DoctorContext = context_mod.DoctorContext;
 pub fn run(argv: []const []const u8) error{AidFailure}!void {
     const parsed = switch (args_mod.parse(argv, &OPTIONS)) {
         .ok => |p| p,
-        .err => |e| {
-            errmod.last_error = errmod.newError(e.message);
+        .err => {
+            // Rust parity: args::parse(...).map_err(|_| AidError::new(USAGE)).
+            errmod.last_error = errmod.newError(USAGE);
             return error.AidFailure;
         },
     };

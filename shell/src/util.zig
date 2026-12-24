@@ -173,21 +173,30 @@ pub fn findCommands(name: []const u8) [][]const u8 {
 /// util::detect_install_source.
 pub fn detectInstallSource(exe: ?[]const u8) []const u8 {
     const p = exe orelse return "unknown";
-    const markers = [_]struct { needle: []const u8, label: []const u8 }{
-        .{ .needle = "/Cellar/", .label = "homebrew" },
-        .{ .needle = "/scoop", .label = "scoop" },
-        .{ .needle = "/.aid/", .label = "aid-updater" },
-        .{ .needle = "/npm/", .label = "npm" },
-        .{ .needle = "/node_modules/", .label = "npm" },
-        .{ .needle = "/usr/bin/", .label = "system" },
-        .{ .needle = "/usr/local/bin/", .label = "system" },
-        .{ .needle = "/data/data/com.termux/", .label = "termux" },
-    };
-    for (markers) |m| {
-        if (std.mem.indexOf(u8, p, m.needle) != null) return m.label;
+    // Rust parity: replace backslashes, lowercase, then classify by path.
+    const replaced = std.mem.replaceOwned(u8, alloc(), p, "\\", "/") catch p;
+    const lower = std.ascii.allocLowerString(alloc(), replaced) catch replaced;
+    if (std.mem.indexOf(u8, lower, "/node_modules/") != null and
+        (std.mem.indexOf(u8, lower, "/@tab-gl/aid-cli/") != null or std.mem.indexOf(u8, lower, "/ace-id-cli/") != null))
+    {
+        return "npm";
+    } else if (std.mem.indexOf(u8, lower, "/.cargo/bin/") != null) {
+        return "cargo";
+    } else if (std.mem.indexOf(u8, lower, "/cellar/aid-cli/") != null or
+        std.mem.indexOf(u8, lower, "/homebrew/cellar/aid-cli/") != null or
+        std.mem.indexOf(u8, lower, "/linuxbrew/cellar/aid-cli/") != null or
+        std.mem.indexOf(u8, lower, "/cellar/aid/") != null or
+        std.mem.indexOf(u8, lower, "/homebrew/cellar/aid/") != null or
+        std.mem.indexOf(u8, lower, "/linuxbrew/cellar/aid/") != null)
+    {
+        return "homebrew";
+    } else if (std.mem.indexOf(u8, lower, "/scoop/apps/aid-cli/") != null or
+        std.mem.indexOf(u8, lower, "/scoop/apps/aid/") != null or
+        std.mem.indexOf(u8, lower, "/scoop/shims/") != null)
+    {
+        return "scoop";
     }
-    if (std.mem.indexOf(u8, p, "/bin/") != null) return "binary";
-    return "custom";
+    return "standalone";
 }
 
 /// Current executable path, when resolvable.

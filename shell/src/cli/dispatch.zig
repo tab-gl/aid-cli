@@ -71,7 +71,7 @@ fn extractGlobalFlags(argv: []const []const u8) !GlobalParse {
             ui.ascii = true;
         } else if (std.mem.eql(u8, token, "--profile")) {
             if (i + 1 >= argv.len) {
-                errmod.failMsg("--profile requires a profile name.") catch {};
+                errmod.fail(errmod.withKind(.usage, "--profile requires a profile name.")) catch {};
                 return error.AidFailure;
             }
             const val = argv[i + 1];
@@ -86,7 +86,7 @@ fn extractGlobalFlags(argv: []const []const u8) !GlobalParse {
         } else if (std.mem.startsWith(u8, token, "--profile=")) {
             const val = token["--profile=".len..];
             if (val.len == 0) {
-                errmod.failMsg("--profile requires a profile name.") catch {};
+                errmod.fail(errmod.withKind(.usage, "--profile requires a profile name.")) catch {};
                 return error.AidFailure;
             }
             if (!std.mem.eql(u8, val, "default")) {

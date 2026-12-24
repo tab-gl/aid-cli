@@ -93,7 +93,9 @@ pub fn checkToJson(check: *const CheckResult) std.json.Value {
         obj.put("remediation", .{ .string = remediation }) catch {};
     }
     obj.put("repairable", .{ .bool = check.repairable }) catch {};
-    obj.put("repair_id", if (check.repair_id) |id| std.json.Value{ .string = id } else .null) catch {};
+    if (check.repair_id) |id| {
+        obj.put("repair_id", .{ .string = id }) catch {};
+    }
     return .{ .object = obj };
 }
 

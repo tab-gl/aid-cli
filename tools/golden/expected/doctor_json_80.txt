@@ -35,8 +35,7 @@
         "no_color": false,
         "term": "xterm-256color"
       },
-      "repairable": false,
-      "repair_id": null
+      "repairable": false
     },
     {
       "id": "environment.browser",
@@ -46,8 +45,7 @@
       "severity": "warning",
       "message": "No browser launcher found (headless environment).",
       "remediation": "Set BROWSER or copy the authorize URL printed by `aid login`.",
-      "repairable": false,
-      "repair_id": null
+      "repairable": false
     },
     {
       "id": "environment.env_vars",
@@ -59,8 +57,7 @@
       "evidence": {
         "count": 0
       },
-      "repairable": false,
-      "repair_id": null
+      "repairable": false
     }
   ],
   "repairs": []

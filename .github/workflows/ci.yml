@@ -205,7 +205,7 @@ jobs:
           { ./aid-native --version; echo "launch exit: $?"; } > /tmp/rpt/gate-cold-full.txt 2>&1 || true
           python3 - <<'PY' 2>&1 | tee /tmp/rpt/gate-cold.txt
           import subprocess, time, os, traceback
-          binary = "aid-native"
+          binary = "./aid-native"
           try:
               launch = subprocess.run([binary, "--version"], capture_output=True, text=True)
               print(f"launch: exit={launch.returncode} out={launch.stdout!r} err={launch.stderr[:200]!r}")

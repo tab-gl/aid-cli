@@ -845,7 +845,7 @@ pub fn showBanner(version: []const u8) void {
     }
     println("");
     if (useAscii()) {
-        println(std.fmt.allocPrint(alloc(), "   {s} {s}", .{ bold("AIDC CLI"), faint(std.fmt.allocPrint(alloc(), "v{s}", .{version}) catch "") }) catch return);
+        println(std.fmt.allocPrint(alloc(), "   {s}  {s}", .{ bold("AIDC CLI"), faint(std.fmt.allocPrint(alloc(), "v{s}", .{version}) catch "") }) catch return);
         println("");
         return;
     }
@@ -853,7 +853,7 @@ pub fn showBanner(version: []const u8) void {
     for (wordmark) |line| {
         println(bold(line));
     }
-    println(std.fmt.allocPrint(alloc(), "   {s} {s}", .{ dim("CLI"), faint(std.fmt.allocPrint(alloc(), "v{s}", .{version}) catch "") }) catch return);
+    println(std.fmt.allocPrint(alloc(), "   {s}  {s}", .{ dim("CLI"), faint(std.fmt.allocPrint(alloc(), "v{s}", .{version}) catch "") }) catch return);
     println("");
 }
 

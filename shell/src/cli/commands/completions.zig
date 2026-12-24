@@ -28,19 +28,19 @@ pub fn run(argv: []const []const u8) error{AidFailure, OutOfMemory}!void {
     if (shell.len < buf.len) {
         const lowered = std.ascii.lowerString(&buf, shell);
         if (std.mem.eql(u8, lowered, "bash")) {
-            term.writeOutRaw(BASH);
+            term.writeOutRaw(BASH ++ "\n");
             return;
         }
         if (std.mem.eql(u8, lowered, "zsh")) {
-            term.writeOutRaw(ZSH);
+            term.writeOutRaw(ZSH ++ "\n");
             return;
         }
         if (std.mem.eql(u8, lowered, "fish")) {
-            term.writeOutRaw(FISH);
+            term.writeOutRaw(FISH ++ "\n");
             return;
         }
         if (std.mem.eql(u8, lowered, "powershell") or std.mem.eql(u8, lowered, "pwsh")) {
-            term.writeOutRaw(POWERSHELL);
+            term.writeOutRaw(POWERSHELL ++ "\n");
             return;
         }
         return errmod.failMsg(std.fmt.allocPrint(alloc(), "Unsupported shell `{s}`. Expected bash, zsh, fish, or powershell.", .{shell}) catch "Unsupported shell.");
