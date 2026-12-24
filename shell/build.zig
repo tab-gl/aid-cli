@@ -29,8 +29,15 @@ pub fn build(b: *std.Build) void {
     // Optional: link the Rust core staticlib when present next to the shell.
     if (b.option(bool, "core", "link libaid_core.a from ../rust/target/release")) |want| {
         if (want) {
-            exe.addObjectFile(.{ .cwd_relative = "../rust/target/release/libaid_core.a" });
-            exe.linkLibC();
+            const core_path = b.option([]const u8, "core-path",
+                "path to libaid_core.a (default ../rust/target/release)") orelse
+                "../rust/target/release/libaid_core.a";
+            exe.addObjectFile(.{ .cwd_relative = core_path });
+            // Rust std's EH/backtrace machinery references the GCC unwinder
+            // (_Unwind_*) on ELF targets; Zig does not pull it implicitly.
+            if (exe.resolved_target.result.os.tag == .linux) {
+                exe.linkSystemLibrary("gcc_s");
+            }
         }
     }
 
