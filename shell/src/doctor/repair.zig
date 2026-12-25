@@ -8,6 +8,7 @@
 //!   network.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const main_mod = @import("../main.zig");
 const doctor = @import("mod.zig");
 const context_mod = @import("context.zig");
@@ -209,6 +210,9 @@ fn restrictFile(path: []const u8, mode: u32, label: []const u8) ApplyOutcome {
     if (info.is_symlink or !info.is_file) {
         return errResult(std.fmt.allocPrint(alloc(), "Refusing to change permissions on non-regular {s}.", .{label}) catch "Refusing to change permissions on non-regular file.");
     }
+    if (builtin.os.tag == .windows) {
+        return errResult(std.fmt.allocPrint(alloc(), "POSIX file mode repair for {s} is not applicable on this platform.", .{label}) catch "POSIX file mode repair is not applicable on this platform.");
+    }
     const pathz = alloc().dupeZ(u8, path) catch return errResult("out of memory");
     if (std.posix.system.fchmodat(std.posix.AT.FDCWD, pathz, @intCast(mode), 0) != 0) {
         return errResult(std.fmt.allocPrint(alloc(), "Could not restrict {s} permissions.", .{label}) catch "Could not restrict permissions.");
@@ -222,6 +226,9 @@ fn restrictDir(dir: []const u8, mode: u32) ApplyOutcome {
     };
     if (info.is_symlink or !info.is_dir) {
         return errResult("Refusing to change permissions on a non-directory configuration path.");
+    }
+    if (builtin.os.tag == .windows) {
+        return errResult("POSIX file mode repair for the configuration directory is not applicable on this platform.");
     }
     const pathz = alloc().dupeZ(u8, dir) catch return errResult("out of memory");
     if (std.posix.system.fchmodat(std.posix.AT.FDCWD, pathz, @intCast(mode), 0) != 0) {

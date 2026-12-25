@@ -3,6 +3,7 @@
 //! helpers of sdk/install.rs (package command builders, bounded subprocess).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const main_mod = @import("../main.zig");
 const errmod = @import("../err.zig");
 const paths = @import("../config/paths.zig");
@@ -288,8 +289,10 @@ pub fn runPackageCommand(root: []const u8, command: PackageCommand) error{AidFai
     child.stdout_behavior = .Pipe;
     child.stderr_behavior = .Pipe;
     // Own process group so the timeout can reach grandchildren (Rust
-    // CommandExt::process_group(0) parity).
-    child.pgid = 0;
+    // CommandExt::process_group(0) parity). Windows has no process groups.
+    if (builtin.os.tag != .windows) {
+        child.pgid = 0;
+    }
 
     child.spawn() catch |e| {
         return errmod.failMsg(std.fmt.allocPrint(alloc(), "Could not run {s}: {s}", .{ command.exe, @errorName(e) }) catch "Could not run package manager.");
@@ -359,7 +362,9 @@ pub fn runPackageCommand(root: []const u8, command: PackageCommand) error{AidFai
         }
         if (timed_out) {
             // SIGKILL the whole group (-pid), matching Rust terminate_tree.
-            std.posix.kill(-@as(i32, @intCast(child.id)), std.posix.SIG.KILL) catch {};
+            if (builtin.os.tag != .windows) {
+                std.posix.kill(-@as(i32, @intCast(child.id)), std.posix.SIG.KILL) catch {};
+            }
             _ = child.kill() catch {};
         }
         waiter.?.join();

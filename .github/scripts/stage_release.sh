@@ -33,6 +33,7 @@ TARGETS=(
   "aarch64-linux-android:aarch64-linux-android:aid-aarch64-linux-android"
   "armv7-linux-androideabi:arm-linux-androideabi:aid-armv7-linux-androideabi"
   "x86_64-linux-android:x86_64-linux-android:aid-x86_64-linux-android"
+  "x86_64-pc-windows-gnu:x86_64-windows-gnu:aid-x86_64-pc-windows-msvc.exe"
 )
 
 rm -rf "$release_dir"

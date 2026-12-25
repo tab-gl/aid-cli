@@ -15,6 +15,7 @@
 //!   TERM=dumb terminal (documented deviation, keeps 24-bit palette).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const main_mod = @import("main.zig");
 const util = @import("util.zig");
 const errmod = @import("err.zig");
@@ -265,6 +266,16 @@ pub fn formatBytes(bytes: usize) []const u8 {
 /// Terminal width via TIOCGWINSZ; 80 fallback (matches terminal_size crate
 /// usage in the Rust binary, whose callers default to 80).
 pub fn terminalWidth() usize {
+    if (builtin.os.tag == .windows) {
+        const w = std.os.windows;
+        var csbi: w.CONSOLE_SCREEN_BUFFER_INFO = undefined;
+        const handle = w.GetStdHandle(w.STD_OUTPUT_HANDLE) catch return 80;
+        if (w.kernel32.GetConsoleScreenBufferInfo(handle, &csbi) != 0) {
+            const width = @as(usize, @intCast(csbi.srWindow.Right - csbi.srWindow.Left + 1));
+            if (width > 0) return width;
+        }
+        return 80;
+    }
     var ws: std.posix.winsize = undefined;
     const rc = std.posix.system.ioctl(std.posix.STDOUT_FILENO, @intCast(std.posix.T.IOCGWINSZ), @intFromPtr(&ws));
     if (rc == 0 and ws.col > 0) return ws.col;

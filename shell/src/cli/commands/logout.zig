@@ -42,8 +42,9 @@ pub fn clearTokens() error{AidFailure, OutOfMemory}!void {
         return error.AidFailure;
     };
     defer lock_file.close();
-    // flock LOCK_EX (2); blocking is fine — logout never contends for long.
-    std.posix.flock(lock_file.handle, 2) catch {
+    // Exclusive lock (flock on POSIX, LockFileEx on Windows); blocking is fine
+    // — logout never contends for long.
+    lock_file.lock(.exclusive) catch {
         errmod.last_error = errmod.newError("Could not acquire the session lock.");
         return error.AidFailure;
     };

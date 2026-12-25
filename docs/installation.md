@@ -6,9 +6,10 @@ sidebar_position: 2
 
 # Installation
 
-`aid` ships a binary for 8 targets: Linux (x86_64, ARM64, ARMv7), macOS
-(Apple Silicon, Intel) and Android/Termux (ARM64, ARMv7, x86_64). Windows
-builds are not published yet. npm and Cargo distribution were removed in 2.2.0.
+`aid` ships a binary for 9 targets: Linux (x86_64, ARM64, ARMv7), macOS
+(Apple Silicon, Intel), Android/Termux (ARM64, ARMv7, x86_64) and Windows
+x86_64. Windows ARM64 is not built yet. npm and Cargo distribution were removed
+in 2.2.0.
 
 ## curl installer (Linux / macOS)
 
@@ -28,6 +29,13 @@ sudo apt update && sudo apt install aid
 ```
 
 The repo carries `amd64`, `arm64` and `armhf` packages.
+
+## Scoop (Windows)
+
+```powershell
+scoop bucket add tab-gl https://github.com/tab-gl/scoop-bucket
+scoop install aid
+```
 
 ## Termux (Android)
 
@@ -58,6 +66,7 @@ Download the binary for your target along with `SHA256SUMS` from
 | Android (Termux) | ARM64 | `aid-aarch64-linux-android` |
 | Android (Termux) | ARMv7 | `aid-armv7-linux-androideabi` |
 | Android (Termux) | x86_64 | `aid-x86_64-linux-android` |
+| Windows | x86_64 | `aid-x86_64-pc-windows-msvc.exe` |
 
 ```bash
 ASSET=aid-x86_64-unknown-linux-gnu
