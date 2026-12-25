@@ -60,33 +60,43 @@ jobs:
           - triple: x86_64-unknown-linux-gnu
             zig_target: x86_64-linux-gnu
             rust_target: x86_64-unknown-linux-gnu
+            cc_target: x86_64-linux-gnu
           - triple: aarch64-unknown-linux-gnu
             zig_target: aarch64-linux-gnu
             rust_target: aarch64-unknown-linux-gnu
+            cc_target: aarch64-linux-gnu
           - triple: armv7-unknown-linux-gnueabihf
             zig_target: arm-linux-gnueabihf
             rust_target: armv7-unknown-linux-gnueabihf
+            cc_target: arm-linux-gnueabihf
           - triple: x86_64-pc-windows-gnu
             zig_target: x86_64-windows-gnu
             rust_target: x86_64-pc-windows-gnu
+            cc_target: x86_64-windows-gnu
           - triple: aarch64-pc-windows-gnu
             zig_target: aarch64-windows-gnu
             rust_target: aarch64-pc-windows-gnu
+            cc_target: aarch64-windows-gnu
           - triple: aarch64-apple-darwin
-            zig_target: aarch64-macos-gnu
+            zig_target: aarch64-macos
             rust_target: aarch64-apple-darwin
+            cc_target: aarch64-macos
           - triple: x86_64-apple-darwin
-            zig_target: x86_64-macos-gnu
+            zig_target: x86_64-macos
             rust_target: x86_64-apple-darwin
+            cc_target: x86_64-macos
           - triple: aarch64-linux-android
             zig_target: aarch64-linux-android
             rust_target: aarch64-linux-android
+            cc_target: aarch64-linux-android
           - triple: armv7-linux-androideabi
             zig_target: arm-linux-android
             rust_target: armv7-linux-androideabi
+            cc_target: arm-linux-androideabi
           - triple: x86_64-linux-android
             zig_target: x86_64-linux-android
             rust_target: x86_64-linux-android
+            cc_target: x86_64-linux-android
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned toolchains
@@ -95,6 +105,21 @@ jobs:
           rustup toolchain install 1.88.0 --profile minimal
           rustup default 1.88.0
           rustup target add ${{ matrix.rust_target }}
+      - name: Cross C toolchain for ring (zig cc)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zigbin"
+          cat > "$RUNNER_TEMP/zigbin/zigcc" <<'EOF'
+          #!/bin/sh
+          exec python3 -m ziglang cc "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/zigbin/zigcc"
+          echo "$RUNNER_TEMP/zigbin" >> "$GITHUB_PATH"
+          # ring's build script compiles C and assembly for the target triple;
+          # zig cc carries libc headers for every target in the matrix.
+          cc_var="$(printf '%s' "${{ matrix.rust_target }}" | tr '.-' '__')"
+          echo "CC_${cc_var}=zigcc -target ${{ matrix.cc_target }}" >> "$GITHUB_ENV"
+          echo "AR_${cc_var}=python3 -m ziglang ar" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
