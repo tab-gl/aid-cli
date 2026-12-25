@@ -65,7 +65,7 @@ aid upgrade --check
 aid upgrade --channel next --check
 
 # Install a specific version without prompting
-aid upgrade --version 2.1.0 --yes
+aid upgrade --version 2.2.2 --yes
 ```
 
 ## Accessibility

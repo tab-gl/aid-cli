@@ -4,12 +4,13 @@ description: Fast, zero-runtime CLI for managing Ace ID authentication, projects
 sidebar_position: 1
 ---
 
-# Ace ID CLI (`v2.1.0`)
+# Ace ID CLI (`v2.2.2`)
 
 `aid` (also installed under the compatibility aliases `ace-id` and `aidc`) is a
-native Rust command-line interface for the Ace Identity Console. It runs with no
-Node.js runtime dependency, starts in under a millisecond for local commands,
-and preserves full scripting compatibility.
+static command-line binary for the Ace Identity Console — a Zig shell over the
+Rust `aid-core` library. It runs with no Node.js runtime dependency, starts in
+under a millisecond for local commands, and preserves full scripting
+compatibility.
 
 ## Key Capabilities
 

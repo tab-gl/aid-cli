@@ -27,12 +27,15 @@ verify with `sha256sum -c`, and replace the `aid` executable.
 
 ## Package-Manager Rollback
 
-| Package manager | Rollback command |
+| Channel | Rollback command |
 | --- | --- |
-| npm | `npm install -g @tab-gl/aid-cli@<previous-version>` |
-| Cargo | `cargo install aid-cli --locked --version <previous-version> --force` |
+| curl installer | `curl -fsSL https://dl.ace-base.cc/aid/install.sh \| sh -s -- --version <previous-version>` |
+| apt | `sudo apt install aid=<previous-version>` |
 | Scoop | `scoop reset aid@<previous-version>` |
 | Homebrew | Reinstall the previous `aid` formula version (`brew pin aid`) |
+
+npm and Cargo distribution were removed in 2.2.0, so there is no npm or crates.io
+version to roll back to.
 
 ## Interrupted `aid setup`
 

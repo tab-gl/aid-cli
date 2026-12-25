@@ -1,6 +1,6 @@
 ---
 title: Command Reference
-description: Complete categorized reference for Ace ID CLI v2.1.0 commands, global flags, and JSON contracts.
+description: Complete categorized reference for Ace ID CLI v2.2.2 commands, global flags, and JSON contracts.
 sidebar_position: 4
 ---
 
@@ -19,7 +19,7 @@ subcommand accepts `--help` / `-h`.
 | `--ascii` | Use ASCII-only status indicators and table borders |
 | `--screen-reader` | Plain, unstyled, screen-reader-friendly output (implies `--ascii`) |
 | `--profile <name>` | Override the active configuration profile for one invocation |
-| `-v, --version` | Print `ace-id 2.1.0` |
+| `-v, --version` | Print `ace-id 2.2.2` |
 | `-h, --help` | Print command help |
 
 Pass `--` to stop global flag parsing for remaining positional arguments.
