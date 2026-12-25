@@ -54,7 +54,7 @@ Done when: the whole CI run is green on the commit the tag will point to.
 
 ### 2. Verify all platform binaries and checksums
 
-`release-stable.yml` builds the 5-target matrix (Linux x64/arm64/armv7, macOS arm64/x64; Windows and Android are not built yet)
+`release-stable.yml` builds the 9-target matrix (Linux x64/arm64/armv7, macOS arm64/x64, Android arm64/armv7/x64, Windows x64; Windows ARM64 is not built)
 (x86_64/aarch64/armv7 × linux/windows/macos/android triples; Zig shell +
 per-triple `libaid_core.a`) and runs `.github/scripts/stage_release.sh`,
 which refuses to stage missing or non-executable artifacts and enforces
@@ -64,7 +64,7 @@ binaries.
 Done when: the `build-platforms` job matrix is green and the staged release
 contains 10 binaries + `SHA256SUMS`.
 
-### 3. Publish GitHub Release `v2.1.0-rc.1`
+### 3. Publish GitHub Release `v2.2.2-rc.1`
 
 Tag and push; `release-candidate.yml` runs CI + the platform matrix and
 publishes the GitHub **prerelease** (binaries + `SHA256SUMS`). Prereleases do
@@ -73,13 +73,13 @@ publishes the GitHub **prerelease** (binaries + `SHA256SUMS`). Prereleases do
 Verify before validation begins:
 
 ```sh
-gh release view v2.1.0-rc.1 --json assets --jq '.assets[].name'   # 11 assets
-sha256sum -c <(gh release download v2.1.0-rc.1 -p SHA256SUMS -O -) --ignore-missing
+gh release view v2.2.2-rc.1 --json assets --jq '.assets[].name'   # 10 assets (9 binaries + SHA256SUMS)
+sha256sum -c <(gh release download v2.2.2-rc.1 -p SHA256SUMS -O -) --ignore-missing
 ```
 
-### 4. After validation, publish `v2.1.0`
+### 4. After validation, publish `v2.2.2`
 
-Tag `v2.1.0`. `release-stable.yml` builds the matrix and creates the GitHub
+Tag `v2.2.2`. `release-stable.yml` builds the matrix and creates the GitHub
 release; `release-distribution.yml` then starts on the same tag and, from that
 release's assets:
 
@@ -88,23 +88,23 @@ release's assets:
 - builds the apt repo, signs it with `GPG_PRIVATE_KEY`, uploads it to
   `ace/apt/`
 - bumps `tab-gl/homebrew-tap` (`Formula/aid.rb`) through
-  `.github/scripts/update_distribution.py`; the Scoop bucket bump is skipped
-  while a release has no Windows binaries
+  `.github/scripts/update_distribution.py`; the Scoop bucket manifest is
+  written whenever the Windows x64 binary is in the release
 - smoke-tests `curl -fsSL https://dl.ace-base.cc/aid/install.sh | sh`
 
 To backfill a release that was created before the workflow existed, dispatch
 it by hand:
 
 ```sh
-gh workflow run release-distribution.yml -f tag=v2.1.0
+gh workflow run release-distribution.yml -f tag=v2.2.2
 ```
 
 Verify after the stable run:
 
 ```sh
-curl -fsSL https://dl.ace-base.cc/aid/v2.1.0/SHA256SUMS
+curl -fsSL https://dl.ace-base.cc/aid/v2.2.2/SHA256SUMS
 curl -fsSL https://dl.ace-base.cc/aid/install.sh | sh && aid --version
-brew install tab-gl/tap/aid && aid --version        # 2.1.0
+brew install tab-gl/tap/aid && aid --version        # 2.2.2
 # apt:
 echo "deb [signed-by=/etc/apt/keyrings/ace-base.gpg] https://dl.ace-base.cc/apt stable main" | sudo tee /etc/apt/sources.list.d/aid.list
 sudo apt update && sudo apt install aid && aid --version

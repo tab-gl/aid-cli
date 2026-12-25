@@ -1,22 +1,22 @@
 ---
 title: Migration Guide
-description: Migrate from legacy ace-id-cli (v1) and ace-id-sdk to @tab-gl/aid-cli v2.1.0 and ace-id without losing auth.
+description: Migrate from legacy ace-id-cli (v1) and ace-id-sdk to the aid CLI v2.2.2 and the ace-id SDK without losing auth.
 sidebar_position: 8
 ---
 
-# Migrating to `2.1.0`
+# Migrating to `2.2.2`
 
 ## Migrating from `ace-id-cli` (v1) to `@tab-gl/aid-cli`
 
 v1 and v2 both store default sessions in `<config_dir>/aidc/tokens.json`, so
 your login is preserved automatically.
 
-1. Remove the legacy npm package and install `@tab-gl/aid-cli`:
+1. Remove the legacy npm package and install `aid` with the curl installer (or apt, Homebrew, Scoop — see [installation.md](./installation.md)):
 
 ```bash
 npm uninstall -g ace-id-cli
-npm install -g @tab-gl/aid-cli
-aid --version   # ace-id 2.1.0
+curl -fsSL https://dl.ace-base.cc/aid/install.sh | sh
+aid --version   # ace-id 2.2.2
 ```
 
 2. Inspect for any legacy binaries, legacy config directories (`ace-id`,
