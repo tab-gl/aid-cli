@@ -146,15 +146,15 @@ def build_cases():
     cases = []
 
     # --- cli entry (--version/--help oracle #4) -------------------------------
-    cases.append(Case("entry/version", ["--version"], 0, expect_stdout="ace-id 2.1.0\n",
+    cases.append(Case("entry/version", ["--version"], 0, expect_stdout="ace-id 2.2.0\n",
                       rust_test="cli::tests::version_prints_the_crate_version"))
-    cases.append(Case("entry/v", ["-v"], 0, expect_stdout="ace-id 2.1.0\n"))
+    cases.append(Case("entry/v", ["-v"], 0, expect_stdout="ace-id 2.2.0\n"))
     cases.append(Case("entry/help_exit", ["--help"], 0))
     cases.append(Case("entry/h", ["-h"], 0))
     cases.append(Case("entry/unknown", ["definitely-not-a-command"], 1,
                       rust_test="cli::tests::unknown_commands_are_reported"))
     cases.append(Case("entry/alias_strip", ["ace-id", "--version"], 0,
-                      expect_stdout="ace-id 2.1.0\n",
+                      expect_stdout="ace-id 2.2.0\n",
                       rust_test="cli::tests::binary_aliases_are_stripped"))
 
     # --- doctor (offline surface; auth/network reproduce --offline messages) --
@@ -196,7 +196,7 @@ def build_cases():
     for flag in ("--quiet", "--verbose", "--no-interactive", "--non-interactive",
                  "--json", "--screen-reader", "--ascii"):
         cases.append(Case(f"globals/flag{flag}", ["--version", flag], 0,
-                          expect_stdout="ace-id 2.1.0\n"))
+                          expect_stdout="ace-id 2.2.0\n"))
     cases.append(Case("globals/profile_missing_value", ["--profile"], 1,
                       expect_stderr_contains="--profile requires a profile name."))
     cases.append(Case("globals/profile_bad_name", ["--profile", "../escape", "--version"], 1,

@@ -3,6 +3,51 @@
 This changelog covers the Rust implementation in `rust/` only. The v1 Node.js
 changelog is at [`CHANGELOG-v1.md`](CHANGELOG-v1.md) and is frozen.
 
+## 2.2.0 - 2026-12-25
+
+The `aid` binary is now a static Zig 0.14.1 shell over the Rust `aid-core`
+library (same auth, token store, TLS and API client). `rust/crates/aid-cli`
+stays in the tree as the reference implementation and parity oracle; it is no
+longer built for release or packaged.
+
+### Changed
+
+- **Shell rewrite:** `aid` is one static binary calling `aid-core` over a
+  9-function plain-C ABI (`aid_login_prepare`, `aid_login`, `aid_logout`,
+  `aid_me`, `aid_refresh`, `aid_api_call`, `aid_token_status`,
+  `aid_update_check`, `aid_free`).
+- **Doctor** ported in full: 9 categories, 24 checks, `--json` / `--report` /
+  `--dry-run` / `--fix`, safe repairs only.
+- **TUI/UX:** type-to-filter select with fallbacks, spinner with elapsed time,
+  display-width-correct tables and wrapping.
+- **Budgets enforced in CI:** binary < 4 MiB, cold start < 1 ms (min of 200),
+  no panic on 500 fuzzed argv vectors.
+- **CI** rewritten (`.github/workflows/ci.yml`): pinned Zig 0.14.1 and Rust
+  1.88.0, FFI symbol contract, and a real Rust-vs-Zig parity job comparing
+  exit code, stdout and stderr byte for byte.
+
+### Added
+
+- **Parity harness** (`tools/parity/run_parity.py`): offline cases for the
+  whole command surface, with network/TLS cases skipped by reason.
+- **Golden tests** (`tools/golden/`): pty-driven cases at 40/80/120 columns,
+  colour on/off, `--ascii` and `--screen-reader`.
+
+### Removed
+
+- `npm/` and npm/crates.io publication. `aid-core` is internal and never
+  published.
+- `.github/workflows/rust-v2.yml` (superseded by `ci.yml`).
+
+### Distribution
+
+- Release assets keep the published rust-triple names
+  (`aid-x86_64-unknown-linux-gnu`, ...) plus `SHA256SUMS`.
+- `release-stable.yml` builds the 10 targets and creates the GitHub release;
+  `release-distribution.yml` publishes it to R2 (`dl.ace-base.cc`), the apt
+  repo, the Homebrew tap and the Scoop bucket.
+- `release-candidate.yml` publishes `vX.Y.Z-rc.N` prereleases only.
+
 ## 2.1.0 - 2026-12-15
 
 Full stable release (`2.1.0`, promoting all `2.1.0-rc.1` baseline work directly
