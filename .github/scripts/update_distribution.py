@@ -36,8 +36,9 @@ TARGETS = {
     "linux_intel": "aid-x86_64-unknown-linux-gnu",
 }
 
-# Windows is not built yet (the Zig shell is POSIX-only), so the Scoop manifest
-# is only written when both Windows binaries are in the release.
+# Windows x64 is the published Windows build; ARM64 is not built yet (rust has
+# no aarch64-pc-windows-gnu target), so the Scoop manifest is written whenever
+# the x64 binary is present and gains an arm64 entry only when that asset exists.
 WINDOWS = {
     "win_x64": "aid-x86_64-pc-windows-msvc.exe",
     "win_arm": "aid-aarch64-pc-windows-msvc.exe",
@@ -47,7 +48,8 @@ missing = [n for n in TARGETS.values() if n not in sums]
 if missing:
     sys.exit("missing from SHA256SUMS: " + ", ".join(missing))
 
-have_windows = all(n in sums for n in WINDOWS.values())
+have_windows = WINDOWS["win_x64"] in sums
+have_windows_arm = WINDOWS["win_arm"] in sums
 
 formula = f'''class Aid < Formula
   desc "Identity CLI for the Ace ID service"
@@ -97,29 +99,29 @@ if not have_windows:
           f"skipping {MANIFEST}")
     sys.exit(0)
 
+manifest_arch = {
+    "64bit": {
+        "url": f"{BASE}/v{VERSION}/{WINDOWS['win_x64']}",
+        "hash": sums[WINDOWS["win_x64"]],
+    },
+}
+autoupdate_arch = {"64bit": {"url": f"{BASE}/v$version/{WINDOWS['win_x64']}"}}
+if have_windows_arm:
+    manifest_arch["arm64"] = {
+        "url": f"{BASE}/v{VERSION}/{WINDOWS['win_arm']}",
+        "hash": sums[WINDOWS["win_arm"]],
+    }
+    autoupdate_arch["arm64"] = {"url": f"{BASE}/v$version/{WINDOWS['win_arm']}"}
+
 manifest = {
     "version": VERSION,
     "description": "Identity CLI for the Ace ID service",
     "homepage": "https://github.com/tab-gl/aid-cli",
     "license": "MIT",
-    "architecture": {
-        "64bit": {
-            "url": f"{BASE}/v{VERSION}/{WINDOWS['win_x64']}",
-            "hash": sums[WINDOWS["win_x64"]],
-        },
-        "arm64": {
-            "url": f"{BASE}/v{VERSION}/{WINDOWS['win_arm']}",
-            "hash": sums[WINDOWS["win_arm"]],
-        },
-    },
+    "architecture": manifest_arch,
     "bin": [["aid-x86_64-pc-windows-msvc.exe", "aid"]],
     "checkver": {"github": "https://github.com/tab-gl/aid-cli"},
-    "autoupdate": {
-        "architecture": {
-            "64bit": {"url": f"{BASE}/v$version/{WINDOWS['win_x64']}"},
-            "arm64": {"url": f"{BASE}/v$version/{WINDOWS['win_arm']}"},
-        }
-    },
+    "autoupdate": {"architecture": autoupdate_arch},
 }
 
 with open(MANIFEST, "w", encoding="utf-8") as fh:

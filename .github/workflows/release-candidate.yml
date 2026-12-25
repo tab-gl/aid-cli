@@ -89,6 +89,10 @@ jobs:
             zig_target: x86_64-linux-android
             rust_target: x86_64-linux-android
             cc_target: x86_64-linux-android
+          - triple: x86_64-pc-windows-gnu
+            zig_target: x86_64-windows-gnu
+            rust_target: x86_64-pc-windows-gnu
+            cc_target: x86_64-windows-gnu
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned toolchains
@@ -97,6 +101,20 @@ jobs:
           rustup toolchain install 1.88.0 --profile minimal
           rustup default 1.88.0
           rustup target add ${{ matrix.rust_target }}
+      - name: Windows dlltool shim (windows targets)
+        if: contains(matrix.rust_target, 'windows')
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zigbin"
+          # rustc asks for x86_64-w64-mingw32-dlltool when it builds the
+          # windows-sys import libraries; llvm-dlltool via zig is enough.
+          cat > "$RUNNER_TEMP/zigbin/x86_64-w64-mingw32-dlltool" <<'EOF'
+          #!/bin/sh
+          exec python3 -m ziglang dlltool "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/zigbin/x86_64-w64-mingw32-dlltool"
+          echo "$RUNNER_TEMP/zigbin" >> "$GITHUB_PATH"
+
       - name: Android NDK toolchain (android targets)
         if: contains(matrix.rust_target, 'android')
         run: |

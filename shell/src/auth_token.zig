@@ -6,6 +6,7 @@
 //! is_lock_held probe. Strictly read-only: nothing here writes or locks.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const main_mod = @import("main.zig");
 const errmod = @import("err.zig");
 const storage = @import("config/storage.zig");
@@ -145,22 +146,29 @@ pub fn lockPathFor(file: []const u8) []const u8 {
 
 const LockProbe = union(enum) { free, held, unknown };
 
-/// Port of token::is_lock_held: open with O_NOFOLLOW and try an exclusive
-/// flock. Never creates the lock file. `unknown` when the probe cannot run.
+/// Port of token::is_lock_held: open the lock file read-only and try an
+/// exclusive lock (flock on POSIX, LockFileEx on Windows). Never creates the
+/// lock file. `unknown` when the probe cannot run.
 pub fn isLockHeld(lock: []const u8) LockProbe {
     const meta = statNoFollow(lock) orelse return .unknown;
     if (!meta.is_file) return .unknown;
-    const pathz = alloc().dupeZ(u8, lock) catch return .unknown;
-    const fd = std.posix.openatZ(std.posix.AT.FDCWD, pathz, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true }, 0) catch {
-        return .unknown;
-    };
-    defer std.posix.close(fd);
-    // LOCK_EX = 2, LOCK_NB = 4 (values match libc; logout.zig uses the same).
-    std.posix.flock(fd, 2 | 4) catch |err| switch (err) {
-        error.WouldBlock => return .held,
-        else => return .unknown,
-    };
-    std.posix.flock(fd, 8) catch {}; // LOCK_UN
+    const file = std.fs.cwd().openFile(lock, .{ .mode = .read_only }) catch return .unknown;
+    defer file.close();
+    if (builtin.os.tag == .windows) {
+        const w = std.os.windows;
+        var io_status_block: w.IO_STATUS_BLOCK = undefined;
+        const range_off: w.LARGE_INTEGER = 0;
+        const range_len: w.LARGE_INTEGER = 1;
+        w.LockFile(file.handle, null, null, null, &io_status_block, &range_off, &range_len, null, w.TRUE, w.TRUE) catch |err| switch (err) {
+            error.WouldBlock => return .held,
+            else => return .unknown,
+        };
+        w.UnlockFile(file.handle, &io_status_block, &range_off, &range_len, null) catch {};
+        return .free;
+    }
+    const got = file.tryLock(.exclusive) catch return .unknown;
+    if (!got) return .held;
+    file.unlock();
     return .free;
 }
 
@@ -171,8 +179,23 @@ pub const StatInfo = struct {
     mode: u32,
 };
 
-/// lstat via fstatat(AT.SYMLINK_NOFOLLOW). Mirrors Rust fs::symlink_metadata.
+/// lstat via fstatat(AT.SYMLINK_NOFOLLOW) on POSIX, GetFileAttributesW on
+/// Windows (which reports reparse points without following them). Mirrors Rust
+/// fs::symlink_metadata.
 pub fn statNoFollow(path: []const u8) ?StatInfo {
+    if (builtin.os.tag == .windows) {
+        const w = std.unicode.utf8ToUtf16LeAllocZ(alloc(), path) catch return null;
+        const attrs = std.os.windows.GetFileAttributesW(w) catch return null;
+        const is_dir = (attrs & std.os.windows.FILE_ATTRIBUTE_DIRECTORY) != 0;
+        const is_reparse = (attrs & std.os.windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        const readonly = (attrs & std.os.windows.FILE_ATTRIBUTE_READONLY) != 0;
+        return StatInfo{
+            .is_symlink = is_reparse,
+            .is_dir = is_dir,
+            .is_file = !is_dir and !is_reparse,
+            .mode = if (readonly) 0o444 else 0o644,
+        };
+    }
     const pathz = alloc().dupeZ(u8, path) catch return null;
     const st = std.posix.fstatatZ(std.posix.AT.FDCWD, pathz, std.posix.AT.SYMLINK_NOFOLLOW) catch return null;
     const mode: u32 = @intCast(st.mode);

@@ -2,6 +2,7 @@
 //! Faithful port of rust/crates/aid-core/src/config/storage.rs.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const main_mod = @import("../main.zig");
 const errmod = @import("../err.zig");
 
@@ -24,7 +25,7 @@ fn tempPathFor(path: []const u8) error{AidFailure}![]const u8 {
     const name = if (slash) |i| path[i + 1 ..] else path;
     if (name.len == 0) return fail("Refusing to write a file with an invalid name.");
     temp_counter += 1;
-    return std.fmt.allocPrint(alloc(), "{s}/{s}.{d}.{d}.tmp", .{ parent, name, std.posix.system.getpid(), temp_counter }) catch @panic("out of memory");
+    return std.fmt.allocPrint(alloc(), "{s}/{s}.{d}.{d}.tmp", .{ parent, name, currentPid(), temp_counter }) catch @panic("out of memory");
 }
 
 fn fail(message: []const u8) error{AidFailure} {
@@ -70,7 +71,14 @@ fn refuseSymlink(path: []const u8, kind: []const u8) error{AidFailure}!void {
     } else |_| {}
 }
 
+fn currentPid() i32 {
+    if (builtin.os.tag == .windows) return @intCast(std.os.windows.GetCurrentProcessId());
+    return @intCast(std.posix.system.getpid());
+}
+
 fn setMode(path: []const u8, mode: u32) !void {
+    // Windows has no POSIX mode bits; the file inherits the directory ACL.
+    if (builtin.os.tag == .windows) return;
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     if (path.len >= path_buf.len) return error.NameTooLong;
     @memcpy(path_buf[0..path.len], path);
@@ -101,7 +109,11 @@ pub fn writeAtomic(path: []const u8, bytes: []const u8, mode: u32) error{AidFail
 }
 
 fn writeAndRename(temp: []const u8, path: []const u8, bytes: []const u8, mode: u32) error{AidFailure}!void {
-    var file = std.fs.cwd().createFile(temp, .{ .exclusive = true, .mode = @intCast(mode) }) catch {
+    const create_flags: std.fs.File.CreateFlags = if (builtin.os.tag == .windows)
+        .{ .exclusive = true }
+    else
+        .{ .exclusive = true, .mode = @intCast(mode) };
+    var file = std.fs.cwd().createFile(temp, create_flags) catch {
         errmod.last_error = errmod.newError(std.fmt.allocPrint(alloc(), "Could not write {s}.", .{displayName(path)}) catch "Could not write file.");
         return error.AidFailure;
     };
