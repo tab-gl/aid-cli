@@ -21,7 +21,7 @@ const alloc = main_mod.a;
 pub const ALIASES = [_][]const u8{ "aid", "ace-id", "aidc" };
 
 /// CLI version reported by `--version` (pinned; single source: aid-core).
-pub const VERSION = "2.2.1";
+pub const VERSION = "2.2.2";
 
 const GlobalParse = struct {
     ui: term.UiOptions,

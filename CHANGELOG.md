@@ -3,6 +3,15 @@
 This changelog covers the Rust implementation in `rust/` only. The v1 Node.js
 changelog is at [`CHANGELOG-v1.md`](CHANGELOG-v1.md) and is frozen.
 
+## 2.2.2 - 2026-12-25
+
+### Added
+
+- **Windows x64 binary** (`aid-x86_64-pc-windows-msvc.exe`): the Zig shell is
+  ported off the POSIX-only APIs (file stat, file locking, console width,
+  process kill, chmod no-op). Scoop bucket manifest is bumped again.
+  Windows ARM64 is not built yet (rust has no `aarch64-pc-windows-gnu`).
+
 ## 2.2.1 - 2026-12-25
 
 ### Added
