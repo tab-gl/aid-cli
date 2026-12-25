@@ -45,6 +45,27 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
+      - name: Wait for the GitHub release to be published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.ver.outputs.tag }}"
+          # release-stable.yml starts on the same tag push and needs several
+          # minutes to build the 5 binaries; wait until its release (with
+          # SHA256SUMS attached) exists before downloading anything.
+          for attempt in $(seq 1 60); do
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
+                 --json assets --jq '.assets[].name' 2>/dev/null | grep -qx 'SHA256SUMS'; then
+              echo "release $tag is published"
+              exit 0
+            fi
+            echo "waiting for release $tag ($attempt/60)..."
+            sleep 20
+          done
+          echo "release $tag was not published within 20 minutes" >&2
+          exit 1
+
       - name: Download release assets
         env:
           GH_TOKEN: ${{ github.token }}
