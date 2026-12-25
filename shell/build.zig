@@ -26,6 +26,17 @@ pub fn build(b: *std.Build) void {
     exe.root_module.strip = true;
     b.installArtifact(exe);
 
+    // Optional: a zig libc configuration file (include_dir/lib_dir lines) for
+    // targets where zig cannot provide libc itself - Android needs the NDK
+    // sysroot: -Dlibc-file=<generated conf>.
+    if (b.option([]const u8, "libc-file", "path to a zig libc configuration file")) |libc_file| {
+        exe.setLibCFile(.{ .cwd_relative = libc_file });
+    }
+    // Android links against the NDK's shared bionic libc (no libc.a).
+    if (target.result.abi.isAndroid()) {
+        exe.linkage = .dynamic;
+    }
+
     // Optional: link the Rust core staticlib when present next to the shell.
     if (b.option(bool, "core", "link libaid_core.a from ../rust/target/release")) |want| {
         if (want) {
