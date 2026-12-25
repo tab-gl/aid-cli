@@ -15,17 +15,22 @@ BASE_URL="${AID_BASE_URL:-https://dl.ace-base.cc/aid}"
 INSTALL_DIR="${AID_INSTALL_DIR:-}"
 SYSTEM=0
 
-for arg in "$@"; do
-  case "$arg" in
+while [ $# -gt 0 ]; do
+  case "$1" in
     --system) SYSTEM=1 ;;
-    --version) shift; VERSION="$1" ;;
-    --version=*) VERSION="${arg#--version=}" ;;
+    --version)
+      [ $# -ge 2 ] || { echo "install.sh: --version needs a value" >&2; exit 2; }
+      VERSION="$2"
+      shift
+      ;;
+    --version=*) VERSION="${1#--version=}" ;;
     -h|--help)
       echo "usage: install.sh [--system] [--version <x.y.z>]"
       exit 0
       ;;
-    *) echo "install.sh: unknown argument: $arg" >&2; exit 2 ;;
+    *) echo "install.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
+  shift
 done
 
 # --- platform detection -----------------------------------------------------
