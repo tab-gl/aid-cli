@@ -31,12 +31,15 @@ jobs:
             exit 1
           fi
           ver="${tag#v}"
+          # RC tags are vX.Y.Z-rc.N; the crate version and the binary's
+          # --version output are the base X.Y.Z (CARGO_PKG_VERSION).
+          base="${ver%-rc.*}"
           crate_ver="$(grep -m1 'version = ' rust/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
-          if [ "$ver" != "$crate_ver" ]; then
-            echo "Version mismatch: tag=$ver cargo=$crate_ver" >&2
+          if [ "$base" != "$crate_ver" ]; then
+            echo "Version mismatch: tag=$tag (base $base) cargo=$crate_ver" >&2
             exit 1
           fi
-          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "version=$base" >> "$GITHUB_OUTPUT"
 
   ci:
     name: CI gates (two toolchains, budgets, parity)
