@@ -24,7 +24,7 @@ fn tempPathFor(path: []const u8) error{AidFailure}![]const u8 {
     const name = if (slash) |i| path[i + 1 ..] else path;
     if (name.len == 0) return fail("Refusing to write a file with an invalid name.");
     temp_counter += 1;
-    return std.fmt.allocPrint(alloc(), "{s}/{s}.{d}.{d}.tmp", .{ parent, name, std.os.linux.getpid(), temp_counter }) catch @panic("out of memory");
+    return std.fmt.allocPrint(alloc(), "{s}/{s}.{d}.{d}.tmp", .{ parent, name, std.posix.system.getpid(), temp_counter }) catch @panic("out of memory");
 }
 
 fn fail(message: []const u8) error{AidFailure} {
@@ -76,8 +76,7 @@ fn setMode(path: []const u8, mode: u32) !void {
     @memcpy(path_buf[0..path.len], path);
     path_buf[path.len] = 0;
     const c_path: [*:0]const u8 = @ptrCast(path_buf[0..path.len :0].ptr);
-    const rc = std.os.linux.chmod(c_path, mode);
-    if (rc != 0) return error.PermissionDenied;
+    if (std.posix.system.fchmodat(std.posix.AT.FDCWD, c_path, @intCast(mode), 0) != 0) return error.PermissionDenied;
 }
 
 /// Write bytes atomically with the requested file mode (temp + fsync + rename).
@@ -102,7 +101,7 @@ pub fn writeAtomic(path: []const u8, bytes: []const u8, mode: u32) error{AidFail
 }
 
 fn writeAndRename(temp: []const u8, path: []const u8, bytes: []const u8, mode: u32) error{AidFailure}!void {
-    var file = std.fs.cwd().createFile(temp, .{ .exclusive = true, .mode = mode }) catch {
+    var file = std.fs.cwd().createFile(temp, .{ .exclusive = true, .mode = @intCast(mode) }) catch {
         errmod.last_error = errmod.newError(std.fmt.allocPrint(alloc(), "Could not write {s}.", .{displayName(path)}) catch "Could not write file.");
         return error.AidFailure;
     };

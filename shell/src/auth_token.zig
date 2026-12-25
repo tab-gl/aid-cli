@@ -156,14 +156,12 @@ pub fn isLockHeld(lock: []const u8) LockProbe {
     };
     defer std.posix.close(fd);
     // LOCK_EX = 2, LOCK_NB = 4 (values match libc; logout.zig uses the same).
-    const rc = std.os.linux.flock(fd, 2 | 4);
-    if (rc == 0) {
-        _ = std.os.linux.flock(fd, 8); // LOCK_UN
-        return .free;
-    }
-    const errno = std.os.linux.E.init(rc);
-    if (errno == .AGAIN or errno == .ACCES) return .held;
-    return .unknown;
+    std.posix.flock(fd, 2 | 4) catch |err| switch (err) {
+        error.WouldBlock => return .held,
+        else => return .unknown,
+    };
+    std.posix.flock(fd, 8) catch {}; // LOCK_UN
+    return .free;
 }
 
 pub const StatInfo = struct {
@@ -176,10 +174,8 @@ pub const StatInfo = struct {
 /// lstat via fstatat(AT.SYMLINK_NOFOLLOW). Mirrors Rust fs::symlink_metadata.
 pub fn statNoFollow(path: []const u8) ?StatInfo {
     const pathz = alloc().dupeZ(u8, path) catch return null;
-    var st: std.posix.Stat = undefined;
-    const rc = std.os.linux.fstatat(std.posix.AT.FDCWD, pathz, &st, std.posix.AT.SYMLINK_NOFOLLOW);
-    if (rc != 0) return null;
-    const mode = st.mode;
+    const st = std.posix.fstatatZ(std.posix.AT.FDCWD, pathz, std.posix.AT.SYMLINK_NOFOLLOW) catch return null;
+    const mode: u32 = @intCast(st.mode);
     return StatInfo{
         .is_symlink = std.posix.S.ISLNK(mode),
         .is_dir = std.posix.S.ISDIR(mode),

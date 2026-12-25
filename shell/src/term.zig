@@ -266,7 +266,7 @@ pub fn formatBytes(bytes: usize) []const u8 {
 /// usage in the Rust binary, whose callers default to 80).
 pub fn terminalWidth() usize {
     var ws: std.posix.winsize = undefined;
-    const rc = std.os.linux.ioctl(std.posix.STDOUT_FILENO, std.os.linux.T.IOCGWINSZ, @intFromPtr(&ws));
+    const rc = std.posix.system.ioctl(std.posix.STDOUT_FILENO, @intCast(std.posix.T.IOCGWINSZ), @intFromPtr(&ws));
     if (rc == 0 and ws.col > 0) return ws.col;
     return 80;
 }
