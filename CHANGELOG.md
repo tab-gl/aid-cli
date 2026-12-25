@@ -3,6 +3,17 @@
 This changelog covers the Rust implementation in `rust/` only. The v1 Node.js
 changelog is at [`CHANGELOG-v1.md`](CHANGELOG-v1.md) and is frozen.
 
+## 2.2.1 - 2026-12-25
+
+### Added
+
+- **Android/Termux binaries** for `aarch64-linux-android`, `armv7-linux-androideabi`
+  and `x86_64-linux-android`. The core is cross-compiled with the NDK clang and
+  the Zig shell links against the NDK sysroot (`zig build -Dlibc-file=...`,
+  dynamic bionic libc).
+- `install.sh` maps Termux to the Android asset again; the release matrix is
+  now 8 targets (Linux x64/arm64/armv7, macOS arm64/x64, Android arm64/armv7/x64).
+
 ## 2.2.0 - 2026-12-25
 
 The `aid` binary is now a static Zig 0.14.1 shell over the Rust `aid-core`
