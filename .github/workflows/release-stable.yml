@@ -19,6 +19,9 @@ on:
 
 permissions:
   contents: read
+  # the reusable ci.yml workflow asks for pull-requests: write (failure
+  # comments); a caller may not grant less than the callee requests
+  pull-requests: write
 
 jobs:
   verify-tag:
