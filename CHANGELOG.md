@@ -43,9 +43,13 @@ longer built for release or packaged.
 
 - Release assets keep the published rust-triple names
   (`aid-x86_64-unknown-linux-gnu`, ...) plus `SHA256SUMS`.
-- `release-stable.yml` builds the 10 targets and creates the GitHub release;
-  `release-distribution.yml` publishes it to R2 (`dl.ace-base.cc`), the apt
-  repo, the Homebrew tap and the Scoop bucket.
+- `release-stable.yml` builds 5 targets (Linux x64/arm64/armv7, macOS
+  arm64/x64) and creates the GitHub release; `release-distribution.yml`
+  publishes it to R2 (`dl.ace-base.cc`), the apt repo and the Homebrew tap.
+- Windows and Android/Termux builds are not published yet: the shell is
+  POSIX-only (no `openat`/`fstatat`/`flock`/`ioctl` on Windows) and the
+  Android core needs an NDK build. The Scoop bucket bump is skipped while a
+  release has no Windows binaries.
 - `release-candidate.yml` publishes `vX.Y.Z-rc.N` prereleases only.
 
 ## 2.1.0 - 2026-12-15

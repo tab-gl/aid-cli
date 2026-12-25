@@ -13,7 +13,7 @@ pipelines).
 | `commands.json` | Structured command catalog (`command`, `category`, `summary`, `usage`, `keywords`, `examples`) |
 | `search-index.json` | Section-level search index (`id`, `slug`, `title`, `section`, `content`) for client or edge search |
 | `index.md` | CLI overview and feature summary |
-| `installation.md` | Per-platform installation (npm, Cargo, Homebrew, Scoop, 10-target standalone binaries) |
+| `installation.md` | Per-platform installation (curl installer, apt, Homebrew, 5-target standalone binaries) |
 | `getting-started.md` | End-to-end walkthrough from login to verified project setup |
 | `commands.md` | Categorized command reference, global flags, and JSON/error contracts |
 | `profiles-and-projects.md` | Named configuration profiles and multi-project registry |

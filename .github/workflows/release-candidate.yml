@@ -69,14 +69,6 @@ jobs:
             zig_target: arm-linux-gnueabihf
             rust_target: armv7-unknown-linux-gnueabihf
             cc_target: arm-linux-gnueabihf
-          - triple: x86_64-pc-windows-gnu
-            zig_target: x86_64-windows-gnu
-            rust_target: x86_64-pc-windows-gnu
-            cc_target: x86_64-windows-gnu
-          - triple: aarch64-pc-windows-gnu
-            zig_target: aarch64-windows-gnu
-            rust_target: aarch64-pc-windows-gnu
-            cc_target: aarch64-windows-gnu
           - triple: aarch64-apple-darwin
             zig_target: aarch64-macos
             rust_target: aarch64-apple-darwin
@@ -85,18 +77,6 @@ jobs:
             zig_target: x86_64-macos
             rust_target: x86_64-apple-darwin
             cc_target: x86_64-macos
-          - triple: aarch64-linux-android
-            zig_target: aarch64-linux-android
-            rust_target: aarch64-linux-android
-            cc_target: aarch64-linux-android
-          - triple: armv7-linux-androideabi
-            zig_target: arm-linux-android
-            rust_target: armv7-linux-androideabi
-            cc_target: arm-linux-androideabi
-          - triple: x86_64-linux-android
-            zig_target: x86_64-linux-android
-            rust_target: x86_64-linux-android
-            cc_target: x86_64-linux-android
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned toolchains

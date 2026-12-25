@@ -2,7 +2,7 @@
 
 **Principle: one official release source, multiple installation methods.**
 GitHub Releases on this repository is the single source of truth for what
-ships. Every other channel (curl installer, apt, Termux, Homebrew, Scoop)
+ships. Every other channel (curl installer, apt, Homebrew)
 serves the **same assets, same version, same SHA256SUMS** from the same
 release run — a channel is never bumped alone, and versions never differ
 across package managers.
@@ -14,7 +14,7 @@ Two workflows split the work:
 
 | Workflow | Trigger | Does |
 |---|---|---|
-| `release-stable.yml` | stable tag `vX.Y.Z` | CI gates → build 10 platform binaries → GitHub release + `SHA256SUMS` |
+| `release-stable.yml` | stable tag `vX.Y.Z` | CI gates → build 5 platform binaries → GitHub release + `SHA256SUMS` |
 | `release-distribution.yml` | same stable tag (or manual dispatch with a `tag` input) | downloads the release assets → R2 (`dl.ace-base.cc`) → apt repo → Homebrew tap → Scoop bucket |
 | `release-candidate.yml` | `vX.Y.Z-rc.N` | CI gates → build → GitHub **prerelease** only; no channel is touched |
 
@@ -54,7 +54,7 @@ Done when: the whole CI run is green on the commit the tag will point to.
 
 ### 2. Verify all platform binaries and checksums
 
-`release-stable.yml` builds the 10-target matrix
+`release-stable.yml` builds the 5-target matrix (Linux x64/arm64/armv7, macOS arm64/x64; Windows and Android are not built yet)
 (x86_64/aarch64/armv7 × linux/windows/macos/android triples; Zig shell +
 per-triple `libaid_core.a`) and runs `.github/scripts/stage_release.sh`,
 which refuses to stage missing or non-executable artifacts and enforces
@@ -87,8 +87,9 @@ release's assets:
   `ace/aid/` (served at `https://dl.ace-base.cc/aid/`)
 - builds the apt repo, signs it with `GPG_PRIVATE_KEY`, uploads it to
   `ace/apt/`
-- bumps `tab-gl/homebrew-tap` (`Formula/aid.rb`) and `tab-gl/scoop-bucket`
-  (`bucket/aid.json`) through `.github/scripts/update_distribution.py`
+- bumps `tab-gl/homebrew-tap` (`Formula/aid.rb`) through
+  `.github/scripts/update_distribution.py`; the Scoop bucket bump is skipped
+  while a release has no Windows binaries
 - smoke-tests `curl -fsSL https://dl.ace-base.cc/aid/install.sh | sh`
 
 To backfill a release that was created before the workflow existed, dispatch
@@ -104,12 +105,9 @@ Verify after the stable run:
 curl -fsSL https://dl.ace-base.cc/aid/v2.1.0/SHA256SUMS
 curl -fsSL https://dl.ace-base.cc/aid/install.sh | sh && aid --version
 brew install tab-gl/tap/aid && aid --version        # 2.1.0
-scoop install aid && aid --version                  # 2.1.0
 # apt:
 echo "deb [signed-by=/etc/apt/keyrings/ace-base.gpg] https://dl.ace-base.cc/apt stable main" | sudo tee /etc/apt/sources.list.d/aid.list
 sudo apt update && sudo apt install aid && aid --version
-# Termux:
-pkg install aid && aid --version
 ```
 
 ## Version-drift rules

@@ -34,12 +34,20 @@ TARGETS = {
     "mac_intel": "aid-x86_64-apple-darwin",
     "linux_arm": "aid-aarch64-unknown-linux-gnu",
     "linux_intel": "aid-x86_64-unknown-linux-gnu",
+}
+
+# Windows is not built yet (the Zig shell is POSIX-only), so the Scoop manifest
+# is only written when both Windows binaries are in the release.
+WINDOWS = {
     "win_x64": "aid-x86_64-pc-windows-msvc.exe",
     "win_arm": "aid-aarch64-pc-windows-msvc.exe",
 }
+
 missing = [n for n in TARGETS.values() if n not in sums]
 if missing:
     sys.exit("missing from SHA256SUMS: " + ", ".join(missing))
+
+have_windows = all(n in sums for n in WINDOWS.values())
 
 formula = f'''class Aid < Formula
   desc "Identity CLI for the Ace ID service"
@@ -84,6 +92,11 @@ end
 with open(FORMULA, "w", encoding="utf-8") as fh:
     fh.write(formula)
 
+if not have_windows:
+    print(f"wrote {FORMULA} for v{VERSION}; no Windows binaries in this release, "
+          f"skipping {MANIFEST}")
+    sys.exit(0)
+
 manifest = {
     "version": VERSION,
     "description": "Identity CLI for the Ace ID service",
@@ -91,20 +104,20 @@ manifest = {
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": f"{BASE}/v{VERSION}/{TARGETS['win_x64']}",
-            "hash": sums[TARGETS["win_x64"]],
+            "url": f"{BASE}/v{VERSION}/{WINDOWS['win_x64']}",
+            "hash": sums[WINDOWS["win_x64"]],
         },
         "arm64": {
-            "url": f"{BASE}/v{VERSION}/{TARGETS['win_arm']}",
-            "hash": sums[TARGETS["win_arm"]],
+            "url": f"{BASE}/v{VERSION}/{WINDOWS['win_arm']}",
+            "hash": sums[WINDOWS["win_arm"]],
         },
     },
     "bin": [["aid-x86_64-pc-windows-msvc.exe", "aid"]],
     "checkver": {"github": "https://github.com/tab-gl/aid-cli"},
     "autoupdate": {
         "architecture": {
-            "64bit": {"url": f"{BASE}/v$version/{TARGETS['win_x64']}"},
-            "arm64": {"url": f"{BASE}/v$version/{TARGETS['win_arm']}"},
+            "64bit": {"url": f"{BASE}/v$version/{WINDOWS['win_x64']}"},
+            "arm64": {"url": f"{BASE}/v$version/{WINDOWS['win_arm']}"},
         }
     },
 }
