@@ -127,7 +127,7 @@ jobs:
 
           git clone "https://x-access-token:${DIST_TOKEN}@github.com/tab-gl/homebrew-tap.git" tap
           python3 .github/scripts/update_distribution.py assets "$ver" tap/Formula/aid.rb scoop.json
-          cp scoop.json /tmp/scoop-aid.json
+          [ -f scoop.json ] && cp scoop.json /tmp/scoop-aid.json || true
           git -C tap add Formula/aid.rb
           if ! git -C tap diff --cached --quiet; then
             git -C tap commit -m "aid $ver"
@@ -136,14 +136,19 @@ jobs:
             echo "tap unchanged"
           fi
 
-          git clone "https://x-access-token:${DIST_TOKEN}@github.com/tab-gl/scoop-bucket.git" bucket
-          cp /tmp/scoop-aid.json bucket/bucket/aid.json
-          git -C bucket add bucket/aid.json
-          if ! git -C bucket diff --cached --quiet; then
-            git -C bucket commit -m "aid $ver"
-            git -C bucket push
+          # scoop.json is only written when the release has the Windows binaries.
+          if [ -f /tmp/scoop-aid.json ]; then
+            git clone "https://x-access-token:${DIST_TOKEN}@github.com/tab-gl/scoop-bucket.git" bucket
+            cp /tmp/scoop-aid.json bucket/bucket/aid.json
+            git -C bucket add bucket/aid.json
+            if ! git -C bucket diff --cached --quiet; then
+              git -C bucket commit -m "aid $ver"
+              git -C bucket push
+            else
+              echo "bucket unchanged"
+            fi
           else
-            echo "bucket unchanged"
+            echo "no Windows binaries in this release — Scoop bucket left unchanged"
           fi
 
       - name: Smoke test the installer

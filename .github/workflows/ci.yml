@@ -119,8 +119,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # CI exercises Linux targets; windows/macos/android are covered by the
-        # release workflows' 10-target matrix (needs per-OS cross C toolchains).
+        # CI exercises Linux targets; macOS is covered by the release
+        # workflows' 5-target matrix (zig cc cross toolchain). Windows and
+        # Android are not built yet.
         target: [native, x86_64-linux-gnu, aarch64-linux-gnu]
     steps:
       - uses: actions/checkout@v4

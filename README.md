@@ -16,13 +16,12 @@ curl -fsSL https://dl.ace-base.cc/aid/install.sh | sh
 | --- | --- |
 | curl | `curl -fsSL https://dl.ace-base.cc/aid/install.sh \| sh` |
 | apt (Debian/Ubuntu) | `deb [signed-by=/etc/apt/keyrings/ace-base.gpg] https://dl.ace-base.cc/apt stable main` → `sudo apt install aid` |
-| Termux | `pkg install aid` |
 | Homebrew | `brew install tab-gl/tap/aid` |
-| Scoop | `scoop bucket add tab-gl https://github.com/tab-gl/scoop-bucket; scoop install aid` |
 
-Direct binaries for 10 targets (Linux x64/arm64/armv7, Windows x64/arm64,
-macOS arm64/x64, Android Termux arm64/armv7/x64) and their `SHA256SUMS` are
-attached to every GitHub release and served from `https://dl.ace-base.cc/aid/v<version>/`.
+Direct binaries for 5 targets (Linux x64/arm64/armv7, macOS arm64/x64) and
+their `SHA256SUMS` are attached to every GitHub release and served from
+`https://dl.ace-base.cc/aid/v<version>/`. Windows and Android/Termux builds are
+not published yet.
 
 ## Building from source
 

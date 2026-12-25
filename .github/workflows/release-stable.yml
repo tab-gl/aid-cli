@@ -2,7 +2,9 @@ name: Release Stable
 
 # Publishes stable vX.Y.Z tags (strictly excluding any prerelease suffix):
 # 1. Gates on CI (two pinned toolchains + budgets + parity harness).
-# 2. Builds all 10 platform binaries (Zig shell + Rust core staticlib).
+# 2. Builds the 5 platform binaries (Zig shell + Rust core staticlib):
+#    Linux x86_64 / aarch64 / armv7, macOS arm64 / x86_64. Windows and Android
+#    are not built yet (the shell is POSIX-only; Android needs the NDK).
 # 3. GitHub release + SHA256SUMS.
 #
 # Publishing to the download channels (R2 at dl.ace-base.cc, apt repo,
@@ -72,14 +74,6 @@ jobs:
             zig_target: arm-linux-gnueabihf
             rust_target: armv7-unknown-linux-gnueabihf
             cc_target: arm-linux-gnueabihf
-          - triple: x86_64-pc-windows-gnu
-            zig_target: x86_64-windows-gnu
-            rust_target: x86_64-pc-windows-gnu
-            cc_target: x86_64-windows-gnu
-          - triple: aarch64-pc-windows-gnu
-            zig_target: aarch64-windows-gnu
-            rust_target: aarch64-pc-windows-gnu
-            cc_target: aarch64-windows-gnu
           - triple: aarch64-apple-darwin
             zig_target: aarch64-macos
             rust_target: aarch64-apple-darwin
@@ -88,18 +82,6 @@ jobs:
             zig_target: x86_64-macos
             rust_target: x86_64-apple-darwin
             cc_target: x86_64-macos
-          - triple: aarch64-linux-android
-            zig_target: aarch64-linux-android
-            rust_target: aarch64-linux-android
-            cc_target: aarch64-linux-android
-          - triple: armv7-linux-androideabi
-            zig_target: arm-linux-android
-            rust_target: armv7-linux-androideabi
-            cc_target: arm-linux-androideabi
-          - triple: x86_64-linux-android
-            zig_target: x86_64-linux-android
-            rust_target: x86_64-linux-android
-            cc_target: x86_64-linux-android
     steps:
       - uses: actions/checkout@v4
 
@@ -189,12 +171,10 @@ jobs:
             release/aid-*
             release/SHA256SUMS
           body: |
-            Ace ID CLI `${{ github.ref_name }}` — static binaries for 10 targets with `SHA256SUMS`.
+            Ace ID CLI `${{ github.ref_name }}` — static binaries for Linux (x64/arm64/armv7) and macOS (arm64/x64) with `SHA256SUMS`.
 
             - **curl installer:** `curl -fsSL https://dl.ace-base.cc/aid/install.sh | sh`
             - **apt:** `deb [signed-by=/etc/apt/keyrings/ace-base.gpg] https://dl.ace-base.cc/apt stable main`
-            - **Termux:** `pkg install aid`
             - **Homebrew:** `brew install tab-gl/tap/aid`
-            - **Scoop:** `scoop add tab-gl https://github.com/tab-gl/scoop-bucket; scoop install aid`
 
             Verify downloads with `sha256sum -c SHA256SUMS --ignore-missing`.
