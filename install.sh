@@ -56,11 +56,9 @@ case "$arch" in
     ;;
 esac
 
-# Android/Termux reports Linux + aarch64. Android binaries are not published
-# yet (the Zig shell needs an NDK build), so say so instead of a 404.
+# Android/Termux reports Linux + aarch64; the Termux binary is the android one.
 if [ "$os" = linux ] && [ -n "${TERMUX_VERSION:-}" ]; then
-  echo "install.sh: Android/Termux builds are not published yet — use 'pkg install aid' once the Termux package is available." >&2
-  exit 1
+  os=android
 fi
 
 case "$os/$arch" in
@@ -69,8 +67,11 @@ case "$os/$arch" in
   linux/armv7)    artefact="aid-armv7-unknown-linux-gnueabihf" ;;
   darwin/aarch64) artefact="aid-aarch64-apple-darwin" ;;
   darwin/x86_64)  artefact="aid-x86_64-apple-darwin" ;;
+  android/aarch64) artefact="aid-aarch64-linux-android" ;;
+  android/armv7)   artefact="aid-armv7-linux-androideabi" ;;
+  android/x86_64)  artefact="aid-x86_64-linux-android" ;;
   *)
-    echo "install.sh: no build for $os/$arch (Windows and Android are not published yet)" >&2
+    echo "install.sh: no build for $os/$arch (Windows is not published yet)" >&2
     exit 1
     ;;
 esac

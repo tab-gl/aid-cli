@@ -77,6 +77,18 @@ jobs:
             zig_target: x86_64-macos
             rust_target: x86_64-apple-darwin
             cc_target: x86_64-macos
+          - triple: aarch64-linux-android
+            zig_target: aarch64-linux-android
+            rust_target: aarch64-linux-android
+            cc_target: aarch64-linux-android
+          - triple: armv7-linux-androideabi
+            zig_target: arm-linux-androideabi
+            rust_target: armv7-linux-androideabi
+            cc_target: arm-linux-androideabi
+          - triple: x86_64-linux-android
+            zig_target: x86_64-linux-android
+            rust_target: x86_64-linux-android
+            cc_target: x86_64-linux-android
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned toolchains
@@ -85,6 +97,41 @@ jobs:
           rustup toolchain install 1.88.0 --profile minimal
           rustup default 1.88.0
           rustup target add ${{ matrix.rust_target }}
+      - name: Android NDK toolchain (android targets)
+        if: contains(matrix.rust_target, 'android')
+        run: |
+          set -euo pipefail
+          ndk="${ANDROID_NDK_LATEST_HOME:-}"
+          if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
+            ndk="$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
+          fi
+          if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
+            echo "no Android NDK on this runner" >&2
+            exit 1
+          fi
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          sysroot="$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          api=24
+          case "${{ matrix.rust_target }}" in
+            aarch64-linux-android)   cc="$bin/aarch64-linux-android${api}-clang"; sysdir=aarch64-linux-android ;;
+            armv7-linux-androideabi) cc="$bin/armv7a-linux-androideabi${api}-clang"; sysdir=arm-linux-androideabi ;;
+            x86_64-linux-android)    cc="$bin/x86_64-linux-android${api}-clang"; sysdir=x86_64-linux-android ;;
+          esac
+          # ring compiles C for the target: use the NDK clang, not zigcc
+          v="$(printf '%s' "${{ matrix.rust_target }}" | tr '.-' '__')"
+          echo "CC_$v=$cc" >> "$GITHUB_ENV"
+          echo "AR_$v=$bin/llvm-ar" >> "$GITHUB_ENV"
+          # zig cannot provide android libc itself - hand it the NDK sysroot
+          cat > "$RUNNER_TEMP/android-libc.conf" <<EOF
+          include_dir=$sysroot/usr/include
+          sys_include_dir=$sysroot/usr/include/$sysdir
+          crt_dir=$sysroot/usr/lib/$sysdir/$api
+          msvc_lib_dir=
+          kernel32_lib_dir=
+          gcc_dir=
+          EOF
+          echo "ZIG_LIBC_FILE=$RUNNER_TEMP/android-libc.conf" >> "$GITHUB_ENV"
+
       - name: Cross C toolchain for ring (zig cc)
         run: |
           set -euo pipefail
@@ -129,7 +176,8 @@ jobs:
         run: |
           cd shell
           python3 -m ziglang build -Drelease -Dcore=true -Dtarget=${{ matrix.zig_target }} \
-            -Dcpu=baseline -Dcore-path=../rust/target/${{ matrix.rust_target }}/release/libaid_core.a
+            -Dcpu=baseline -Dcore-path=../rust/target/${{ matrix.rust_target }}/release/libaid_core.a \
+            ${ZIG_LIBC_FILE:+-Dlibc-file=$ZIG_LIBC_FILE}
       - name: Upload platform binary
         uses: actions/upload-artifact@v4
         with:

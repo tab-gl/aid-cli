@@ -30,6 +30,9 @@ TARGETS=(
   "armv7-unknown-linux-gnueabihf:arm-linux-gnueabihf:aid-armv7-unknown-linux-gnueabihf"
   "aarch64-apple-darwin:aarch64-macos:aid-aarch64-apple-darwin"
   "x86_64-apple-darwin:x86_64-macos:aid-x86_64-apple-darwin"
+  "aarch64-linux-android:aarch64-linux-android:aid-aarch64-linux-android"
+  "armv7-linux-androideabi:arm-linux-androideabi:aid-armv7-linux-androideabi"
+  "x86_64-linux-android:x86_64-linux-android:aid-x86_64-linux-android"
 )
 
 rm -rf "$release_dir"
