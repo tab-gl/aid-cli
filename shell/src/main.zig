@@ -8,6 +8,12 @@ const std = @import("std");
 const dispatch = @import("cli/dispatch.zig");
 const term = @import("term.zig");
 
+comptime {
+    if (@import("builtin").os.tag == .windows) {
+        _ = @import("win_unwind.zig");
+    }
+}
+
 pub var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
 
 /// Process-lifetime allocator. The CLI is short-lived; everything is freed

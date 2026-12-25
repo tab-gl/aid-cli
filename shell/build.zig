@@ -36,6 +36,11 @@ pub fn build(b: *std.Build) void {
     if (target.result.abi.isAndroid()) {
         exe.linkage = .dynamic;
     }
+    // Rust std on windows-gnu needs the Windows crypto and profile APIs.
+    if (target.result.os.tag == .windows) {
+        exe.linkSystemLibrary("bcrypt");
+        exe.linkSystemLibrary("userenv");
+    }
 
     // Optional: link the Rust core staticlib when present next to the shell.
     if (b.option(bool, "core", "link libaid_core.a from ../rust/target/release")) |want| {
