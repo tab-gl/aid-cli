@@ -359,7 +359,7 @@ pub fn runPackageCommand(root: []const u8, command: PackageCommand) error{AidFai
         }
         if (timed_out) {
             // SIGKILL the whole group (-pid), matching Rust terminate_tree.
-            _ = std.os.linux.kill(-@as(i32, @intCast(child.id)), std.posix.SIG.KILL);
+            std.posix.kill(-@as(i32, @intCast(child.id)), std.posix.SIG.KILL) catch {};
             _ = child.kill() catch {};
         }
         waiter.?.join();

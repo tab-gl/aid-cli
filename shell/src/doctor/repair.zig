@@ -210,8 +210,7 @@ fn restrictFile(path: []const u8, mode: u32, label: []const u8) ApplyOutcome {
         return errResult(std.fmt.allocPrint(alloc(), "Refusing to change permissions on non-regular {s}.", .{label}) catch "Refusing to change permissions on non-regular file.");
     }
     const pathz = alloc().dupeZ(u8, path) catch return errResult("out of memory");
-    const rc = std.os.linux.chmod(pathz, mode);
-    if (rc != 0) {
+    if (std.posix.system.fchmodat(std.posix.AT.FDCWD, pathz, @intCast(mode), 0) != 0) {
         return errResult(std.fmt.allocPrint(alloc(), "Could not restrict {s} permissions.", .{label}) catch "Could not restrict permissions.");
     }
     return okResult(std.fmt.allocPrint(alloc(), "Restricted {s} permissions to {o:0>4}.", .{ label, mode }) catch "Restricted permissions.");
@@ -225,8 +224,7 @@ fn restrictDir(dir: []const u8, mode: u32) ApplyOutcome {
         return errResult("Refusing to change permissions on a non-directory configuration path.");
     }
     const pathz = alloc().dupeZ(u8, dir) catch return errResult("out of memory");
-    const rc = std.os.linux.chmod(pathz, mode);
-    if (rc != 0) {
+    if (std.posix.system.fchmodat(std.posix.AT.FDCWD, pathz, @intCast(mode), 0) != 0) {
         return errResult("Could not restrict configuration directory permissions.");
     }
     return okResult(std.fmt.allocPrint(alloc(), "Restricted configuration directory permissions to {o:0>4}.", .{mode}) catch "Restricted configuration directory permissions.");

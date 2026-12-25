@@ -43,11 +43,10 @@ pub fn clearTokens() error{AidFailure, OutOfMemory}!void {
     };
     defer lock_file.close();
     // flock LOCK_EX (2); blocking is fine — logout never contends for long.
-    const rc = std.os.linux.flock(lock_file.handle, 2);
-    if (rc != 0) {
+    std.posix.flock(lock_file.handle, 2) catch {
         errmod.last_error = errmod.newError("Could not acquire the session lock.");
         return error.AidFailure;
-    }
+    };
 
     std.fs.cwd().deleteFile(tokens_path) catch |e| switch (e) {
         error.FileNotFound => {},
