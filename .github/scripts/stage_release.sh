@@ -46,13 +46,15 @@ for entry in "${TARGETS[@]}"; do
     echo "Missing built binary: $dist_dir/aid-$triple/{aid,aid.exe}" >&2
     exit 1
   fi
-  # Distribution binaries are stripped + statically linked (Zig shell, musl
-  # libc carried by the core archive); verify they are executable regular files.
-  if [ ! -x "$src" ]; then
-    echo "Refusing to stage non-executable artifact: $src" >&2
+  # actions/upload-artifact does not preserve the executable bit, so the
+  # downloaded file is 0644; check it is a real, non-empty regular file and
+  # restore the mode on the staged copy.
+  if [ ! -s "$src" ] || [ ! -f "$src" ]; then
+    echo "Refusing to stage empty or non-regular artifact: $src" >&2
     exit 1
   fi
   cp "$src" "$release_dir/$artifact"
+  chmod +x "$release_dir/$artifact"
 done
 
 if [ -n "$expect_version" ]; then
