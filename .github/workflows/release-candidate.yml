@@ -133,6 +133,7 @@ jobs:
           echo "ZIG_LIBC_FILE=$RUNNER_TEMP/android-libc.conf" >> "$GITHUB_ENV"
 
       - name: Cross C toolchain for ring (zig cc)
+        if: ${{ !contains(matrix.rust_target, 'android') }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/zigbin"
