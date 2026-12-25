@@ -22,17 +22,14 @@ fi
 # Release asset names are the published rust triples: they are what install.sh,
 # release-distribution.yml (R2 / apt / brew / scoop) and docs/installation.md
 # expect, and they match the v2.1.0 release assets.
+# Windows and Android are not built yet (the shell is POSIX-only, the Android
+# core needs an NDK); add the entries back together with the build matrix.
 TARGETS=(
   "x86_64-unknown-linux-gnu:x86_64-linux-gnu:aid-x86_64-unknown-linux-gnu"
   "aarch64-unknown-linux-gnu:aarch64-linux-gnu:aid-aarch64-unknown-linux-gnu"
   "armv7-unknown-linux-gnueabihf:arm-linux-gnueabihf:aid-armv7-unknown-linux-gnueabihf"
-  "x86_64-pc-windows-gnu:x86_64-windows-gnu:aid-x86_64-pc-windows-msvc.exe"
-  "aarch64-pc-windows-gnu:aarch64-windows-gnu:aid-aarch64-pc-windows-msvc.exe"
-  "aarch64-apple-darwin:aarch64-macos-gnu:aid-aarch64-apple-darwin"
-  "x86_64-apple-darwin:x86_64-macos-gnu:aid-x86_64-apple-darwin"
-  "aarch64-linux-android:aarch64-linux-android:aid-aarch64-linux-android"
-  "armv7-linux-androideabi:arm-linux-android:aid-armv7-linux-androideabi"
-  "x86_64-linux-android:x86_64-linux-android:aid-x86_64-linux-android"
+  "aarch64-apple-darwin:aarch64-macos:aid-aarch64-apple-darwin"
+  "x86_64-apple-darwin:x86_64-macos:aid-x86_64-apple-darwin"
 )
 
 rm -rf "$release_dir"

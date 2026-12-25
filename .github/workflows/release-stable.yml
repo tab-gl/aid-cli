@@ -159,7 +159,10 @@ jobs:
         with:
           pattern: aid-*
           path: dist
-          merge-multiple: true
+          # one directory per artifact (dist/aid-<triple>/aid) - stage_release.sh
+          # expects that layout; merge-multiple would flatten the binaries onto
+          # each other because they are all called "aid"
+          merge-multiple: false
       - name: Stage and verify release assets
         run: bash .github/scripts/stage_release.sh dist release --expect-version "${{ needs.verify-tag.outputs.version }}"
       - name: Create GitHub release
